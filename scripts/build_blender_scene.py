@@ -45,7 +45,16 @@ def _add_pbr_tex(
     return tex
 
 
-def make_key_material(name: str, is_black: bool) -> bpy.types.Material:
+IMPACT_PALETTES = {
+    "violet": (0.58, 0.28, 1.00),
+    "gold": (1.00, 0.72, 0.24),
+    "cyan": (0.24, 0.80, 1.00),
+    "crimson": (1.00, 0.24, 0.38),
+    "off": (0.00, 0.00, 0.00),
+}
+
+
+def make_key_material(name: str, is_black: bool, impact_rgb: tuple[float, float, float] = (0.58, 0.28, 1.00)) -> bpy.types.Material:
     """Real-world textured ivory or carved ebony key shader with key-gap AO and localized strike emission."""
     mat = bpy.data.materials.new(name)
     mat.use_nodes = True
@@ -69,18 +78,17 @@ def make_key_material(name: str, is_black: bool) -> bpy.types.Material:
     mix_tint.data_type = "RGBA"
     mix_tint.blend_type = "MULTIPLY"
     mix_tint.inputs["Factor"].default_value = 1.0
-    mix_tint.inputs["B"].default_value = (0.38, 0.36, 0.35, 1.0) if is_black else (0.94, 0.93, 0.91, 1.0)
+    mix_tint.inputs["B"].default_value = (0.11, 0.11, 0.12, 1.0) if is_black else (0.95, 0.94, 0.92, 1.0)
 
     bump = nt.nodes.new("ShaderNodeBump")
     bump.inputs["Distance"].default_value = 0.0005
 
     if is_black:
-        bump.inputs["Strength"].default_value = 0.16
+        bump.inputs["Strength"].default_value = 0.12
         if "Specular IOR Level" in bsdf.inputs:
-            bsdf.inputs["Specular IOR Level"].default_value = 0.18
+            bsdf.inputs["Specular IOR Level"].default_value = 0.10
         if "Coat Weight" in bsdf.inputs:
             bsdf.inputs["Coat Weight"].default_value = 0.0
-        em_color = (0.48, 0.28, 0.95, 1.0)
     else:
         bump.inputs["Strength"].default_value = 0.07
         if "Specular IOR Level" in bsdf.inputs:
@@ -88,15 +96,14 @@ def make_key_material(name: str, is_black: bool) -> bpy.types.Material:
         if "Coat Weight" in bsdf.inputs:
             bsdf.inputs["Coat Weight"].default_value = 0.26
             bsdf.inputs["Coat Roughness"].default_value = 0.14
-        em_color = (0.55, 0.40, 1.0, 1.0)
 
-    bsdf.inputs["Emission Color"].default_value = em_color
+    bsdf.inputs["Emission Color"].default_value = (*impact_rgb, 1.0)
 
-    # Localized strike glow ONLY at the back 18% of the key
+    # Localized strike glow on the back 30% of the key blending smoothly into the falling-note plasma
     sep_xyz = nt.nodes.new("ShaderNodeSeparateXYZ")
     map_range = nt.nodes.new("ShaderNodeMapRange")
     map_range.clamp = True
-    map_range.inputs["From Min"].default_value = 0.78
+    map_range.inputs["From Min"].default_value = 0.68
     map_range.inputs["From Max"].default_value = 0.99
     map_range.inputs["To Min"].default_value = 0.0
     map_range.inputs["To Max"].default_value = 1.0
@@ -124,7 +131,7 @@ def make_key_material(name: str, is_black: bool) -> bpy.types.Material:
 
 
 def make_wood_lacquer_material(name: str) -> bpy.types.Material:
-    """Quarter-sawn walnut/espresso hardwood piano case with pore bump and satin lacquer."""
+    """Deep ebony-stained concert grand lacquer case so high-contrast ivory/black keys dominate."""
     mat = bpy.data.materials.new(name)
     mat.use_nodes = True
     nt = mat.node_tree
@@ -133,10 +140,10 @@ def make_wood_lacquer_material(name: str) -> bpy.types.Material:
     out = nt.nodes.new("ShaderNodeOutputMaterial")
     bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
     if "Coat Weight" in bsdf.inputs:
-        bsdf.inputs["Coat Weight"].default_value = 0.58
-        bsdf.inputs["Coat Roughness"].default_value = 0.11
+        bsdf.inputs["Coat Weight"].default_value = 0.14
+        bsdf.inputs["Coat Roughness"].default_value = 0.24
     if "Specular IOR Level" in bsdf.inputs:
-        bsdf.inputs["Specular IOR Level"].default_value = 0.34
+        bsdf.inputs["Specular IOR Level"].default_value = 0.16
 
     tex_coord = nt.nodes.new("ShaderNodeTexCoord")
     mapping = nt.nodes.new("ShaderNodeMapping")
@@ -147,11 +154,18 @@ def make_wood_lacquer_material(name: str) -> bpy.types.Material:
     tex_rgh = _add_pbr_tex(nt, TEXTURE_DIR / "wood_roughness.png", mapping, "Non-Color")
     tex_bmp = _add_pbr_tex(nt, TEXTURE_DIR / "wood_bump.png", mapping, "Non-Color")
 
-    bump = nt.nodes.new("ShaderNodeBump")
-    bump.inputs["Strength"].default_value = 0.14
-    bump.inputs["Distance"].default_value = 0.0008
+    mix_dark = nt.nodes.new("ShaderNodeMix")
+    mix_dark.data_type = "RGBA"
+    mix_dark.blend_type = "MULTIPLY"
+    mix_dark.inputs["Factor"].default_value = 1.0
+    mix_dark.inputs["B"].default_value = (0.18, 0.16, 0.15, 1.0)
 
-    nt.links.new(tex_alb.outputs["Color"], bsdf.inputs["Base Color"])
+    bump = nt.nodes.new("ShaderNodeBump")
+    bump.inputs["Strength"].default_value = 0.12
+    bump.inputs["Distance"].default_value = 0.0007
+
+    nt.links.new(tex_alb.outputs["Color"], mix_dark.inputs["A"])
+    nt.links.new(mix_dark.outputs["Result"], bsdf.inputs["Base Color"])
     nt.links.new(tex_rgh.outputs["Color"], bsdf.inputs["Roughness"])
     nt.links.new(tex_bmp.outputs["Color"], bump.inputs["Height"])
     nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
@@ -233,7 +247,7 @@ def create_tapered_black_key_mesh(name: str, w_bot: float, w_top: float, length:
     return mesh
 
 
-def build_88_key_piano() -> dict[int, tuple[bpy.types.Object, bpy.types.Material, bool]]:
+def build_88_key_piano(impact_rgb: tuple[float, float, float] = (0.58, 0.28, 1.00)) -> dict[int, tuple[bpy.types.Object, bpy.types.Material, bool]]:
     """Build 88 individually animated keys pivoting from Y = WHITE_KEY_LEN_M."""
     col = bpy.data.collections.new("Piano88")
     bpy.context.scene.collection.children.link(col)
@@ -293,7 +307,7 @@ def build_88_key_piano() -> dict[int, tuple[bpy.types.Object, bpy.types.Material
         bev.width = 0.0010
         bev.segments = 2
 
-        mat = make_key_material(f"MatKey_{p}", is_black=False)
+        mat = make_key_material(f"MatKey_{p}", is_black=False, impact_rgb=impact_rgb)
         obj.data.materials.append(mat)
         obj.rotation_mode = "XYZ"
         for c in list(obj.users_collection):
@@ -312,7 +326,7 @@ def build_88_key_piano() -> dict[int, tuple[bpy.types.Object, bpy.types.Material
             bev.width = 0.0010
             bev.segments = 2
 
-            mat = make_key_material(f"MatKey_{p}", is_black=True)
+            mat = make_key_material(f"MatKey_{p}", is_black=True, impact_rgb=impact_rgb)
             obj.data.materials.append(mat)
             obj.rotation_mode = "XYZ"
             col.objects.link(obj)
@@ -388,7 +402,7 @@ def setup_hand_ik_rig() -> dict:
                 fb1.ik_min_x = math.radians(-14)
                 fb1.ik_max_x = math.radians(72)
                 fb1.use_ik_limit_z = True
-                spread = 18 if fi == 5 else (15 if fi == 2 else 12)
+                spread = 22 if fi == 5 else (16 if fi == 2 else 13)
                 fb1.ik_min_z = math.radians(-spread)
                 fb1.ik_max_z = math.radians(spread)
                 fb1.ik_stretch = 0.0
@@ -421,12 +435,14 @@ def setup_hand_ik_rig() -> dict:
     return {"rig": rig, **targets}
 
 
-def animate_scene(plan_path: Path, keys: dict, rig_info: dict) -> None:
+def animate_scene(plan_path: Path, keys: dict, rig_info: dict, impact_rgb: tuple[float, float, float] = (0.58, 0.28, 1.00)) -> None:
     plan = json.loads(plan_path.read_text())
     scene = bpy.context.scene
     scene.render.fps = plan["fps"]
     scene.frame_start = 0
     scene.frame_end = plan["n_frames"] - 1
+
+    has_impact = any(c > 0.0 for c in impact_rgb)
 
     # Animate all 88 keys (depression angle + Y-gradient glow)
     for pitch_str, arr in plan["key_press"].items():
@@ -437,7 +453,7 @@ def animate_scene(plan_path: Path, keys: dict, rig_info: dict) -> None:
         val_node = mat.node_tree.nodes["KeyGlowAmount"]
         em_inp = val_node.outputs[0]
         max_angle = math.radians(-4.8 if not is_black else -5.2)
-        max_emit = 0.65 if not is_black else 0.55
+        max_emit = (2.8 if not is_black else 2.2) if has_impact else 0.0
 
         n_arr = len(arr)
         for frame_idx, v in enumerate(arr):
@@ -483,6 +499,44 @@ def animate_scene(plan_path: Path, keys: dict, rig_info: dict) -> None:
                 tip_empty.location = (tx, ty, tz)
                 tip_empty.keyframe_insert(data_path="location", frame=frame_idx)
 
+    # Interactive colored impact lights casting note-colored bounce onto neighboring keys & hands
+    if has_impact:
+        impact_lights = []
+        for idx_l in range(6):
+            bpy.ops.object.light_add(type="POINT", location=(0.0, 0.132, 0.052))
+            l_obj = bpy.context.active_object
+            l_obj.name = f"ImpactLight_{idx_l}"
+            l_obj.data.color = impact_rgb
+            l_obj.data.energy = 0.0
+            l_obj.data.shadow_soft_size = 0.048
+            l_obj.data.use_shadow = False
+            impact_lights.append(l_obj)
+
+        fps = plan["fps"]
+        notes = plan["notes"]
+        for frame_idx in range(plan["n_frames"]):
+            t = frame_idx / fps
+            active_hits = [
+                n for n in notes
+                if (n["start"] - 0.025) <= t <= (n["end"] + 0.05) and n["pitch"] in keys
+            ]
+            # Sort loudest/spread evenly across keyboard (max 6 point lights per frame)
+            active_hits.sort(key=lambda n: n["pitch"])
+            if len(active_hits) > 6:
+                step = len(active_hits) / 6.0
+                active_hits = [active_hits[int(k * step)] for k in range(6)]
+            for idx_l, l_obj in enumerate(impact_lights):
+                if idx_l < len(active_hits):
+                    n = active_hits[idx_l]
+                    kx = keys[n["pitch"]][0].location.x
+                    vel_f = 0.60 + 0.55 * (n["velocity"] / 127.0)
+                    l_obj.location = (kx, 0.135, 0.038)
+                    l_obj.data.energy = 1.15 * vel_f
+                else:
+                    l_obj.data.energy = 0.0
+                l_obj.keyframe_insert(data_path="location", frame=frame_idx)
+                l_obj.data.keyframe_insert(data_path="energy", frame=frame_idx)
+
 
 def setup_camera_and_lighting(res_x: int, res_y: int, samples: int, border_only: bool, engine: str = "EEVEE") -> None:
     scene = bpy.context.scene
@@ -491,34 +545,33 @@ def setup_camera_and_lighting(res_x: int, res_y: int, samples: int, border_only:
     scene.world.node_tree.nodes["Background"].inputs["Color"].default_value = (0.0, 0.0, 0.0, 1.0)
     scene.world.node_tree.nodes["Background"].inputs["Strength"].default_value = 0.0
 
-    # Top-down camera framing all 88 keys across the middle-bottom band
-    bpy.ops.object.camera_add(location=(0.0, 0.14, 1.84), rotation=(0.0, 0.0, 0.0))
+    # Top-down camera framing all 88 keys 100% edge-to-edge (1.222 m width at z=1.695)
+    bpy.ops.object.camera_add(location=(0.0, 0.135, 1.695), rotation=(0.0, 0.0, 0.0))
     cam = bpy.context.active_object
     cam.data.lens = 50.0
     cam.data.clip_start = 0.05
     cam.data.clip_end = 10.0
     scene.camera = cam
 
-    # Board-only focused barndoor lighting: positioned slightly behind the fallboard angled down (-14 deg)
-    # so specular mirror reflection does not blow out keytops/gloves straight into the overhead camera
+    # Board-only focused barndoor lighting: positioned behind the fallboard angled down (-14 deg)
     bpy.ops.object.light_add(type="AREA", location=(0.0, 0.24, 0.72), rotation=(math.radians(-14), 0.0, 0.0))
     piano_lamp = bpy.context.active_object
     piano_lamp.data.shape = "RECTANGLE"
     piano_lamp.data.size = 1.24
     piano_lamp.data.size_y = 0.11
-    piano_lamp.data.energy = 3.2
+    piano_lamp.data.energy = 2.9
     piano_lamp.data.color = (1.0, 0.78, 0.54)  # warm 3200K tungsten overhead piano lamp
     if hasattr(piano_lamp.data, "spread"):
         piano_lamp.data.spread = math.radians(24)
     piano_lamp.data.use_shadow = True
 
-    # Delicate warm-amber edge rim strictly on the keyboard strip so black leather fingers read cleanly over ebony
+    # Delicate warm-amber edge rim strictly on the keyboard strip so dark gloved fingers read cleanly over jet-black sharps
     bpy.ops.object.light_add(type="AREA", location=(0.0, 0.25, 0.19), rotation=(math.radians(-64), 0.0, 0.0))
     rim = bpy.context.active_object
     rim.data.shape = "RECTANGLE"
     rim.data.size = 1.22
     rim.data.size_y = 0.025
-    rim.data.energy = 0.25
+    rim.data.energy = 0.22
     rim.data.color = (1.0, 0.76, 0.52)
     if hasattr(rim.data, "spread"):
         rim.data.spread = math.radians(26)
@@ -563,7 +616,7 @@ def setup_camera_and_lighting(res_x: int, res_y: int, samples: int, border_only:
         scene.render.border_min_x = 0.0
         scene.render.border_max_x = 1.0
         scene.render.border_min_y = 0.0
-        scene.render.border_max_y = 0.56
+        scene.render.border_max_y = 0.63
 
 
 def main() -> None:
@@ -580,12 +633,14 @@ def main() -> None:
     parser.add_argument("--res-y", type=int, default=720)
     parser.add_argument("--samples", type=int, default=6)
     parser.add_argument("--engine", default="EEVEE", choices=["EEVEE", "CYCLES"])
+    parser.add_argument("--impact-light", default="violet", choices=list(IMPACT_PALETTES.keys()))
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else [])
 
+    impact_rgb = IMPACT_PALETTES[args.impact_light]
     bpy.ops.wm.open_mainfile(filepath=args.hand_blend)
-    keys = build_88_key_piano()
+    keys = build_88_key_piano(impact_rgb=impact_rgb)
     rig_info = setup_hand_ik_rig()
-    animate_scene(Path(args.plan), keys, rig_info)
+    animate_scene(Path(args.plan), keys, rig_info, impact_rgb=impact_rgb)
     setup_camera_and_lighting(args.res_x, args.res_y, args.samples, border_only=True, engine=args.engine)
 
     if args.out_blend:

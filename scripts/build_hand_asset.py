@@ -154,7 +154,7 @@ def _add_pbr_tex(
 
 
 def create_black_glove_material(name: str = "BlackPianistGlove") -> bpy.types.Material:
-    """Real textured dark grained lambskin/leather pianist glove with AO crease depth & satin pore sheen."""
+    """Matte woven cashmere/suede pianist glove with Pointiness/AO knuckle crease depth and non-plastic knit grain."""
     mat = bpy.data.materials.new(name)
     mat.use_nodes = True
     nt = mat.node_tree
@@ -164,15 +164,15 @@ def create_black_glove_material(name: str = "BlackPianistGlove") -> bpy.types.Ma
     out = nt.nodes.new("ShaderNodeOutputMaterial")
     bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
     if "Specular IOR Level" in bsdf.inputs:
-        bsdf.inputs["Specular IOR Level"].default_value = 0.26
+        bsdf.inputs["Specular IOR Level"].default_value = 0.11
     if "Sheen Weight" in bsdf.inputs:
-        bsdf.inputs["Sheen Weight"].default_value = 0.22
+        bsdf.inputs["Sheen Weight"].default_value = 0.14
     if "Coat Weight" in bsdf.inputs:
         bsdf.inputs["Coat Weight"].default_value = 0.0
 
     tex_coord = nt.nodes.new("ShaderNodeTexCoord")
     mapping = nt.nodes.new("ShaderNodeMapping")
-    mapping.inputs["Scale"].default_value = (13.0, 13.0, 13.0)
+    mapping.inputs["Scale"].default_value = (18.0, 18.0, 18.0)
     nt.links.new(tex_coord.outputs["Object"], mapping.inputs["Vector"])
 
     tex_alb = _add_pbr_tex(nt, tex_dir / "glove_albedo.png", mapping, "sRGB")
@@ -180,13 +180,24 @@ def create_black_glove_material(name: str = "BlackPianistGlove") -> bpy.types.Ma
     tex_bmp = _add_pbr_tex(nt, tex_dir / "glove_bump.png", mapping, "Non-Color")
 
     ao = nt.nodes.new("ShaderNodeAmbientOcclusion")
-    ao.samples = 2
+    ao.samples = 3
     ao.inputs["Distance"].default_value = 0.018
     ao_ramp = nt.nodes.new("ShaderNodeMapRange")
-    ao_ramp.inputs["From Min"].default_value = 0.2
+    ao_ramp.inputs["From Min"].default_value = 0.20
     ao_ramp.inputs["From Max"].default_value = 1.0
-    ao_ramp.inputs["To Min"].default_value = 0.28
-    ao_ramp.inputs["To Max"].default_value = 0.55
+    ao_ramp.inputs["To Min"].default_value = 0.25
+    ao_ramp.inputs["To Max"].default_value = 0.65
+
+    geom = nt.nodes.new("ShaderNodeNewGeometry")
+    pt_ramp = nt.nodes.new("ShaderNodeMapRange")
+    pt_ramp.clamp = True
+    pt_ramp.inputs["From Min"].default_value = 0.44
+    pt_ramp.inputs["From Max"].default_value = 0.56
+    pt_ramp.inputs["To Min"].default_value = 0.55
+    pt_ramp.inputs["To Max"].default_value = 1.15
+
+    mix_crevice = nt.nodes.new("ShaderNodeMath")
+    mix_crevice.operation = "MULTIPLY"
 
     mix_ao = nt.nodes.new("ShaderNodeMix")
     mix_ao.data_type = "RGBA"
@@ -194,12 +205,15 @@ def create_black_glove_material(name: str = "BlackPianistGlove") -> bpy.types.Ma
     mix_ao.inputs["Factor"].default_value = 1.0
 
     bump = nt.nodes.new("ShaderNodeBump")
-    bump.inputs["Strength"].default_value = 0.32
-    bump.inputs["Distance"].default_value = 0.0012
+    bump.inputs["Strength"].default_value = 0.42
+    bump.inputs["Distance"].default_value = 0.0010
 
-    nt.links.new(tex_alb.outputs["Color"], mix_ao.inputs["A"])
     nt.links.new(ao.outputs["AO"], ao_ramp.inputs["Value"])
-    nt.links.new(ao_ramp.outputs["Result"], mix_ao.inputs["B"])
+    nt.links.new(geom.outputs["Pointiness"], pt_ramp.inputs["Value"])
+    nt.links.new(ao_ramp.outputs["Result"], mix_crevice.inputs[0])
+    nt.links.new(pt_ramp.outputs["Result"], mix_crevice.inputs[1])
+    nt.links.new(tex_alb.outputs["Color"], mix_ao.inputs["A"])
+    nt.links.new(mix_crevice.outputs["Value"], mix_ao.inputs["B"])
     nt.links.new(mix_ao.outputs["Result"], bsdf.inputs["Base Color"])
     nt.links.new(tex_rgh.outputs["Color"], bsdf.inputs["Roughness"])
     nt.links.new(tex_bmp.outputs["Color"], bump.inputs["Height"])
@@ -209,7 +223,7 @@ def create_black_glove_material(name: str = "BlackPianistGlove") -> bpy.types.Ma
 
 
 def create_white_sleeve_material(name: str = "WhiteShirtSleeve") -> bpy.types.Material:
-    """Real textured woven cotton-twill dress shirt sleeve with cuff AO & natural fabric fold response."""
+    """Textured woven cotton cuffs near the wrists, smoothly fading into dark charcoal toward the bottom edge."""
     mat = bpy.data.materials.new(name)
     mat.use_nodes = True
     nt = mat.node_tree
@@ -219,9 +233,9 @@ def create_white_sleeve_material(name: str = "WhiteShirtSleeve") -> bpy.types.Ma
     out = nt.nodes.new("ShaderNodeOutputMaterial")
     bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
     if "Sheen Weight" in bsdf.inputs:
-        bsdf.inputs["Sheen Weight"].default_value = 0.32
+        bsdf.inputs["Sheen Weight"].default_value = 0.24
     if "Specular IOR Level" in bsdf.inputs:
-        bsdf.inputs["Specular IOR Level"].default_value = 0.08
+        bsdf.inputs["Specular IOR Level"].default_value = 0.06
 
     tex_coord = nt.nodes.new("ShaderNodeTexCoord")
     mapping = nt.nodes.new("ShaderNodeMapping")
@@ -232,18 +246,29 @@ def create_white_sleeve_material(name: str = "WhiteShirtSleeve") -> bpy.types.Ma
     tex_rgh = _add_pbr_tex(nt, tex_dir / "cotton_roughness.png", mapping, "Non-Color")
     tex_bmp = _add_pbr_tex(nt, tex_dir / "cotton_bump.png", mapping, "Non-Color")
 
-    # Subtle fabric warmth tint (~0.68x albedo so cuff never blows out white under stage lighting)
+    # Smoothly darken lower sleeves behind the cuff so they melt cleanly into the dark concert floor
+    geom = nt.nodes.new("ShaderNodeNewGeometry")
+    sep_pos = nt.nodes.new("ShaderNodeSeparateXYZ")
+    fade_map = nt.nodes.new("ShaderNodeMapRange")
+    fade_map.clamp = True
+    fade_map.inputs["From Min"].default_value = -0.22
+    fade_map.inputs["From Max"].default_value = -0.10
+    fade_map.inputs["To Min"].default_value = 0.02
+    fade_map.inputs["To Max"].default_value = 0.44
+
     mix_dim = nt.nodes.new("ShaderNodeMix")
     mix_dim.data_type = "RGBA"
     mix_dim.blend_type = "MULTIPLY"
     mix_dim.inputs["Factor"].default_value = 1.0
-    mix_dim.inputs["B"].default_value = (0.64, 0.62, 0.59, 1.0)
 
     bump = nt.nodes.new("ShaderNodeBump")
-    bump.inputs["Strength"].default_value = 0.18
+    bump.inputs["Strength"].default_value = 0.22
     bump.inputs["Distance"].default_value = 0.0010
 
+    nt.links.new(geom.outputs["Position"], sep_pos.inputs["Vector"])
+    nt.links.new(sep_pos.outputs["Y"], fade_map.inputs["Value"])
     nt.links.new(tex_alb.outputs["Color"], mix_dim.inputs["A"])
+    nt.links.new(fade_map.outputs["Result"], mix_dim.inputs["B"])
     nt.links.new(mix_dim.outputs["Result"], bsdf.inputs["Base Color"])
     nt.links.new(tex_rgh.outputs["Color"], bsdf.inputs["Roughness"])
     nt.links.new(tex_bmp.outputs["Color"], bump.inputs["Height"])
@@ -445,10 +470,10 @@ def pose_and_isolate_hands(out_blend: Path, style: str = "bare", with_sleeves: b
         set_bone_world_rot(up2, rig, (q_up @ bdata[f"upperarm02.{side}"].matrix_local.to_3x3().to_quaternion()).to_matrix())
 
         lo_rest = (bdata[f"wrist.{side}"].head_local - bdata[f"lowerarm01.{side}"].head_local).normalized()
-        lo_target = Vector((-0.02 * sgn, 1.0, -0.05)).normalized()
+        lo_target = Vector((-0.36 * sgn, 1.0, -0.05)).normalized()
         q_lo_dir = lo_rest.rotation_difference(lo_target)
 
-        for bone_name, t_blend in [(f"lowerarm01.{side}", 0.45), (f"lowerarm02.{side}", 0.78), (f"wrist.{side}", 1.0)]:
+        for bone_name, t_blend in [(f"lowerarm01.{side}", 0.15), (f"lowerarm02.{side}", 0.55), (f"wrist.{side}", 1.0)]:
             b_mat0 = bdata[bone_name].matrix_local.to_3x3()
             q_blend = q_lo_dir.slerp(q_hand, t_blend)
             set_bone_world_rot(pb[bone_name], rig, (q_blend @ b_mat0.to_quaternion()).to_matrix())
@@ -456,6 +481,8 @@ def pose_and_isolate_hands(out_blend: Path, style: str = "bare", with_sleeves: b
         wr_mat0 = bdata[f"wrist.{side}"].matrix_local.to_3x3()
         set_bone_world_rot(wr, rig, (q_hand @ wr_mat0.to_quaternion()).to_matrix())
 
+        # Relax fingers slightly inward toward middle finger so hands never look stiffly splayed like a fan
+        rest_splay_deg = {1: -8.5, 2: -7.5, 3: 0.0, 4: 7.5, 5: 13.5}
         for f_idx in range(1, 6):
             if f_idx == 1:
                 curl_angles = [(1, 6), (2, 10), (3, 8)]
@@ -467,8 +494,8 @@ def pose_and_isolate_hands(out_blend: Path, style: str = "bare", with_sleeves: b
                 bname = f"finger{f_idx}-{seg_idx}.{side}"
                 bone = pb[bname]
                 cur_rot = (rig.matrix_world @ bone.matrix).to_3x3()
-                if f_idx == 1 and seg_idx == 1:
-                    q_extra = Quaternion(Vector((0.0, 0.0, 1.0)), math.radians(10 * sgn)) @ Quaternion(
+                if seg_idx == 1 and rest_splay_deg[f_idx] != 0.0:
+                    q_extra = Quaternion(Vector((0.0, 0.0, 1.0)), math.radians(rest_splay_deg[f_idx] * sgn)) @ Quaternion(
                         Vector((1.0, 0.0, 0.0)), math.radians(-deg)
                     )
                 else:
@@ -544,6 +571,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--style", default="gloved", choices=["bare", "gloved"])
     parser.add_argument("--no-sleeves", action="store_true")
+    parser.add_argument("--out", default=None)
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else [])
     root = Path(__file__).resolve().parent.parent
-    pose_and_isolate_hands(root / "assets" / "piano_hands.blend", style=args.style, with_sleeves=not args.no_sleeves)
+    out_path = Path(args.out) if args.out else (root / "assets" / "piano_hands.blend")
+    pose_and_isolate_hands(out_path, style=args.style, with_sleeves=not args.no_sleeves)

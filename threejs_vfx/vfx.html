@@ -30,7 +30,7 @@ const BLACK_PC = new Set([1, 3, 6, 8, 10]);
 const BLACK_OFFSET_RATIO = { 1: 0.56, 3: 0.72, 6: 0.54, 8: 0.65, 10: 0.76 };
 
 function buildKeyBounds(resX, resY) {
-  const camZ = 1.84, camY = 0.14;
+  const camZ = 1.695, camY = 0.135;
   const worldW = camZ * (36.0 / 50.0);
   const worldH = worldW * (resY / resX);
   const yTop = camY + worldH * 0.5;
@@ -49,7 +49,7 @@ function buildKeyBounds(resX, resY) {
     const kx = xStart + idx * WHITE_KEY_PITCH_M;
     whiteX[p] = kx;
     const cx = resX * (0.5 + kx / worldW);
-    const w = resX * (WHITE_KEY_WIDTH_M * 0.92) / worldW;
+    const w = resX * (WHITE_KEY_WIDTH_M * 0.96) / worldW;
     keys[p] = { cx, w, isBlack: false };
   });
 
@@ -58,12 +58,19 @@ function buildKeyBounds(resX, resY) {
     if (BLACK_PC.has(pc)) {
       const kx = whiteX[p - 1] + BLACK_OFFSET_RATIO[pc] * WHITE_KEY_PITCH_M;
       const cx = resX * (0.5 + kx / worldW);
-      const w = resX * (BLACK_KEY_WIDTH_M * 1.10) / worldW;
+      const w = resX * (BLACK_KEY_WIDTH_M * 1.06) / worldW;
       keys[p] = { cx, w, isBlack: true };
     }
   }
   return { keys, hitY };
 }
+
+const VFX_THEMES = {
+  violet:  { edge: [0.32, 0.10, 0.72], wisp: [0.64, 0.28, 1.00], core: [0.95, 0.85, 1.00], spark: [1.00, 0.86, 0.68] },
+  gold:    { edge: [0.64, 0.34, 0.05], wisp: [0.98, 0.66, 0.18], core: [1.00, 0.94, 0.78], spark: [1.00, 0.92, 0.62] },
+  cyan:    { edge: [0.06, 0.36, 0.68], wisp: [0.24, 0.76, 1.00], core: [0.85, 0.97, 1.00], spark: [0.82, 0.96, 1.00] },
+  crimson: { edge: [0.60, 0.06, 0.18], wisp: [0.96, 0.22, 0.38], core: [1.00, 0.84, 0.88], spark: [1.00, 0.74, 0.56] },
+};
 
 // Simplex/FBm GLSL noise helper shared by note ribbons & aurora plumes
 const GLSL_NOISE = `
@@ -111,39 +118,35 @@ const RIBBON_FRAG = `
   uniform float uHitGlow;
   uniform float uHeightPx;
   uniform float uIsBlack;
+  uniform vec3 uColEdge;
+  uniform vec3 uColWisp;
+  uniform vec3 uColCore;
   ${GLSL_NOISE}
   varying vec2 vUv;
 
   void main() {
     float dx = abs(vUv.x - 0.5) * 2.0;
-    float horizMask = smoothstep(1.0, 0.22, dx);
-    float endSoft = min(smoothstep(0.0, min(0.18, 14.0 / max(20.0, uHeightPx)), vUv.y),
-                        smoothstep(1.0, max(0.75, 1.0 - 20.0 / max(20.0, uHeightPx)), vUv.y));
+    // Full key-width plasma body with crisp glowing outline & smooth rounded ends
+    float horizMask = smoothstep(1.0, 0.72, dx);
+    float endMask = min(smoothstep(0.0, min(0.18, 9.0 / max(16.0, uHeightPx)), vUv.y),
+                        smoothstep(1.0, max(0.76, 1.0 - 12.0 / max(16.0, uHeightPx)), vUv.y));
 
-    // Swirling high-contrast smoky nebula ribbons flowing upward
-    vec2 flowUv = vec2(vUv.x * 3.2 + uSeed * 3.7, vUv.y * (uHeightPx / 70.0) - uTime * 1.6);
+    vec2 flowUv = vec2(vUv.x * 2.6 + uSeed * 3.7, vUv.y * (uHeightPx / 62.0) - uTime * 1.8);
     float n1 = fbm(flowUv);
-    float n2 = fbm(flowUv * 2.3 + vec2(n1 * 1.8, -uTime * 1.1));
-    float wisp = pow(clamp(n1 * 0.55 + n2 * 0.65, 0.0, 1.0), 1.65);
+    float n2 = fbm(flowUv * 2.4 + vec2(n1 * 2.1, -uTime * 1.2));
+    float caustic = pow(clamp(n1 * 0.45 + n2 * 0.75, 0.0, 1.0), 1.35);
 
-    // Thin bright filament vein weaving down center
-    float veinDist = abs((vUv.x - 0.5) + (n2 - 0.5) * 0.18) * 2.0;
-    float core = smoothstep(0.45, 0.0, veinDist) * (0.45 + 0.55 * n1);
+    // Bright plasma rim along the bar border matching parent clip aesthetic
+    float borderRim = smoothstep(0.50, 0.84, dx) * smoothstep(1.0, 0.84, dx);
+    float botProx = smoothstep(0.32, 0.0, vUv.y);
 
-    // Rich cosmic jewel tones (deep royal violet -> amethyst/magenta -> warm amber-pearl at strike)
-    vec3 colEdge  = mix(vec3(0.22, 0.07, 0.55), vec3(0.36, 0.08, 0.72), uIsBlack);
-    vec3 colWisp  = mix(vec3(0.54, 0.22, 0.95), vec3(0.78, 0.28, 0.98), uIsBlack);
-    vec3 colCore  = vec3(0.92, 0.78, 1.00);
-    vec3 colWarm  = vec3(1.00, 0.78, 0.48);
+    vec3 col = mix(uColEdge, uColWisp, caustic);
+    col = mix(col, uColCore, clamp(caustic * 0.65 + borderRim * 0.75, 0.0, 1.0));
+    col = mix(col, vec3(1.0, 0.96, 1.0), botProx * uHitGlow * 0.62);
 
-    vec3 col = mix(colEdge, colWisp, wisp);
-    col = mix(col, colCore, core * 0.72);
-
-    float botProx = smoothstep(0.28, 0.0, vUv.y);
-    col = mix(col, colWarm, botProx * uHitGlow * 0.55);
-
-    float intensity = (0.35 + 0.75 * wisp + 0.45 * core) * (0.70 + 0.35 * uVel) * (1.0 + 0.35 * botProx * uHitGlow);
-    float alpha = horizMask * endSoft * clamp(intensity, 0.0, 1.0);
+    float intensity = (0.48 + 0.72 * caustic + 0.62 * borderRim) * (0.72 + 0.34 * uVel) * (1.0 + 0.55 * botProx * uHitGlow);
+    intensity *= mix(1.0, 1.15, uIsBlack);
+    float alpha = horizMask * endMask * clamp(intensity, 0.0, 1.0);
     gl_FragColor = vec4(col * intensity * alpha, alpha);
   }
 `;
@@ -151,24 +154,22 @@ const RIBBON_FRAG = `
 const FLARE_FRAG = `
   uniform float uTime;
   uniform float uStrength;
+  uniform vec3 uColWisp;
+  uniform vec3 uColSpark;
   ${GLSL_NOISE}
   varying vec2 vUv;
   void main() {
-    // Smooth quad boundary mask so zero rectangular bounding box ever appears
-    float edgeMask = smoothstep(0.0, 0.28, vUv.x) * smoothstep(1.0, 0.72, vUv.x)
-                   * smoothstep(0.0, 0.16, vUv.y) * smoothstep(1.0, 0.48, vUv.y);
-
-    vec2 p = (vUv - vec2(0.5, 0.18)) * vec2(2.6, 3.4);
+    float edgeMask = smoothstep(0.0, 0.25, vUv.x) * smoothstep(1.0, 0.75, vUv.x)
+                   * smoothstep(0.0, 0.14, vUv.y) * smoothstep(1.0, 0.42, vUv.y);
+    vec2 p = (vUv - vec2(0.5, 0.18)) * vec2(2.3, 3.2);
     float dist = length(p);
-    float radial = exp(-dist * dist * 4.5);
-    float n = fbm(vec2(vUv.x * 5.0, vUv.y * 3.5 - uTime * 2.6));
-    float plume = smoothstep(0.95, 0.20, abs(vUv.x - 0.5) * 2.0) * smoothstep(0.95, 0.0, vUv.y) * (0.3 + 0.7 * n);
+    float radial = exp(-dist * dist * 4.0);
+    float n = fbm(vec2(vUv.x * 5.2, vUv.y * 3.8 - uTime * 2.8));
+    float plume = smoothstep(0.95, 0.18, abs(vUv.x - 0.5) * 2.0) * smoothstep(0.95, 0.0, vUv.y) * (0.35 + 0.65 * n);
 
-    vec3 cSpark = vec3(1.00, 0.86, 0.64);
-    vec3 cViolet = vec3(0.55, 0.24, 0.98);
-    vec3 col = mix(cViolet, cSpark, radial * 0.82);
-    float alpha = edgeMask * clamp((radial * 0.95 + plume * 0.42) * uStrength, 0.0, 1.0);
-    gl_FragColor = vec4(col * alpha * 1.15, alpha);
+    vec3 col = mix(uColWisp, uColSpark, radial * 0.85);
+    float alpha = edgeMask * clamp((radial * 1.10 + plume * 0.48) * uStrength, 0.0, 1.0);
+    gl_FragColor = vec4(col * alpha * 1.25, alpha);
   }
 `;
 
@@ -188,17 +189,17 @@ const PARTICLE_VERT = `
 `;
 
 const PARTICLE_FRAG = `
+  uniform vec3 uColWisp;
+  uniform vec3 uColSpark;
   varying float vAlpha;
   varying float vTemp;
   void main() {
     vec2 uv = gl_PointCoord - 0.5;
     float r = length(uv) * 2.0;
     if (r > 1.0) discard;
-    float soft = pow(1.0 - r, 2.2);
-    vec3 gold = vec3(1.0, 0.82, 0.58);
-    vec3 violet = vec3(0.64, 0.38, 1.0);
-    vec3 col = mix(violet, gold, vTemp);
-    gl_FragColor = vec4(col * soft * vAlpha * 1.35, soft * vAlpha);
+    float soft = pow(1.0 - r, 2.0);
+    vec3 col = mix(uColWisp, uColSpark, vTemp);
+    gl_FragColor = vec4(col * soft * vAlpha * 1.40, soft * vAlpha);
   }
 `;
 
@@ -213,7 +214,8 @@ function mulberry32(a) {
 
 let app = null;
 
-window.initVFX = function(plan, width, height, lookaheadSec = 2.4) {
+window.initVFX = function(plan, width, height, lookaheadSec = 2.4, colorName = 'violet') {
+  const theme = VFX_THEMES[colorName] || VFX_THEMES.violet;
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, preserveDrawingBuffer: true });
   renderer.setSize(width, height, false);
   renderer.setPixelRatio(1);
@@ -257,6 +259,9 @@ window.initVFX = function(plan, width, height, lookaheadSec = 2.4) {
         uHitGlow: { value: 0 },
         uHeightPx: { value: 100 },
         uIsBlack: { value: 0 },
+        uColEdge: { value: new THREE.Vector3(...theme.edge) },
+        uColWisp: { value: new THREE.Vector3(...theme.wisp) },
+        uColCore: { value: new THREE.Vector3(...theme.core) },
       },
     });
     const m = new THREE.Mesh(unitPlane, mat);
@@ -275,6 +280,8 @@ window.initVFX = function(plan, width, height, lookaheadSec = 2.4) {
       uniforms: {
         uTime: { value: 0 },
         uStrength: { value: 1.0 },
+        uColWisp: { value: new THREE.Vector3(...theme.wisp) },
+        uColSpark: { value: new THREE.Vector3(...theme.spark) },
       },
     });
     const fm = new THREE.Mesh(unitPlane, fmat);
@@ -319,6 +326,10 @@ window.initVFX = function(plan, width, height, lookaheadSec = 2.4) {
     transparent: true,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
+    uniforms: {
+      uColWisp: { value: new THREE.Vector3(...theme.wisp) },
+      uColSpark: { value: new THREE.Vector3(...theme.spark) },
+    },
   });
   const ptsMesh = new THREE.Points(pGeo, pMat);
   scene.add(ptsMesh);
@@ -357,7 +368,7 @@ window.renderVFXFrame = function(t) {
       const m = ribbonPool[rIdx++];
       m.visible = true;
       m.position.set(k.cx, clampedBot + h * 0.5, 0);
-      m.scale.set(k.w * 1.42, h, 1);
+      m.scale.set(k.w * 1.04, h, 1);
       const hitting = (n.start - 0.03 <= t && t <= n.end + 0.04) ? 1.0 : 0.0;
       m.material.uniforms.uTime.value = t;
       m.material.uniforms.uVel.value = n.velocity / 127;
@@ -369,12 +380,12 @@ window.renderVFXFrame = function(t) {
     if (n.start - 0.025 <= t && t <= n.end + 0.05 && fIdx < flarePool.length) {
       const fm = flarePool[fIdx++];
       fm.visible = true;
-      const fw = k.w * 3.4;
-      const fh = 115 * scale;
+      const fw = k.w * 3.8;
+      const fh = 128 * scale;
       fm.position.set(k.cx, hitYUp + fh * 0.34, 1);
       fm.scale.set(fw, fh, 1);
       fm.material.uniforms.uTime.value = t;
-      fm.material.uniforms.uStrength.value = 0.72 + 0.45 * (n.velocity / 127);
+      fm.material.uniforms.uStrength.value = 0.85 + 0.50 * (n.velocity / 127);
     }
   }
 

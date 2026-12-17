@@ -102,31 +102,24 @@ def generate_key_textures(out_dir: Path, size: int = 512) -> None:
 
 
 def generate_leather_glove_textures(out_dir: Path, size: int = 1024) -> None:
-    """Grained pebbled lambskin pianist glove texture with fine pores & tension wrinkles."""
-    rng = np.random.default_rng(43)
-    # Periodic pebble cells via blurred random nuclei ridge detection
-    n_pts = 2600
-    pts_y = rng.uniform(0, size, n_pts)
-    pts_x = rng.uniform(0, size, n_pts)
+    """Matte fine-knit charcoal cashmere/suede pianist glove texture (zero plastic dot artifacts)."""
+    yy, xx = np.mgrid[0:size, 0:size]
+    # Tight anisotropic technical knit stitches + soft matte suede fiber nap
+    rib_u = 0.5 + 0.5 * np.sin((xx / size) * 260.0 * 2.0 * np.pi)
+    rib_v = 0.5 + 0.5 * np.sin((yy / size) * 190.0 * 2.0 * np.pi + 0.4 * rib_u)
+    knit = np.power(np.clip(0.58 * rib_u + 0.42 * rib_v, 0.0, 1.0), 0.75)
 
-    grid_n = 48
-    cell_sz = size / grid_n
-    # Fast periodic multi-scale pebble proxy via Voronoi-like smooth cellular peaks
-    base_macro = _tileable_fbm(size, (8, 18, 36), (0.5, 0.3, 0.2), seed=41, stretch_y=1.4)
-    pebble_raw = _tileable_fbm(size, (72, 128, 220), (0.5, 0.35, 0.15), seed=47, stretch_y=1.0)
-    # Non-linear rounding gives leather pebble domes separated by tight dark pore valleys
-    pebble_dome = np.power(np.clip(pebble_raw, 0.0, 1.0), 0.65)
-    crease_wave = np.abs(np.sin((np.arange(size)[:, None] / size * 18.0 + base_macro * 2.5) * np.pi))
-    crease_mask = np.power(crease_wave, 0.35).astype(np.float32)
+    nap = _tileable_fbm(size, (64, 140, 260), (0.45, 0.35, 0.20), seed=47, stretch_y=1.8)
+    macro_fold = _tileable_fbm(size, (6, 14, 28), (0.55, 0.30, 0.15), seed=41, stretch_y=2.2)
 
-    height = np.clip(0.62 * pebble_dome + 0.25 * crease_mask + 0.13 * base_macro, 0.0, 1.0)
-    height = gaussian_filter(height, sigma=0.7, mode="wrap")
+    height = np.clip(0.45 * knit + 0.38 * nap + 0.17 * macro_fold, 0.0, 1.0)
+    height = gaussian_filter(height, sigma=0.45, mode="wrap")
 
-    # Subtle dark charcoal-black leather color variation (never flat uniform RGB)
-    val = np.clip(0.048 + 0.052 * height + 0.022 * base_macro, 0.032, 0.135)
-    rgb = np.stack([val * 1.00, val * 0.96, val * 0.98], axis=-1)
-    # Raised pebbles catch softer satin specular (0.34); valleys stay matte (0.70)
-    rough = np.clip(0.70 - 0.36 * pebble_dome - 0.06 * base_macro, 0.28, 0.76)
+    # Deep matte charcoal textile albedo with subtle fiber contrast (avoids glossy plastic dome)
+    val = np.clip(0.030 + 0.036 * height + 0.014 * macro_fold, 0.020, 0.088)
+    rgb = np.stack([val * 0.98, val * 0.98, val * 1.02], axis=-1)
+    # High matte fabric roughness (0.64..0.88) kills synthetic plastic sheen while catching colored rim light
+    rough = np.clip(0.86 - 0.18 * knit - 0.06 * nap, 0.58, 0.92)
 
     _save_rgb(rgb, out_dir / "glove_albedo.png")
     _save_gray(rough, out_dir / "glove_roughness.png")

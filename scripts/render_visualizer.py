@@ -70,6 +70,7 @@ def render_and_composite(
     out_mp4: Path,
     title: str = "Nocturne in C Minor",
     subtitle: str = "PIANO HAND STUDIO",
+    watermark: str = "PIANO HAND STUDIO",
     res_x: int = 1280,
     res_y: int = 720,
     lookahead_s: float = 2.4,
@@ -82,10 +83,10 @@ def render_and_composite(
     n_frames = plan["n_frames"]
     notes = plan["notes"]
 
-    # Camera math matching build_blender_scene.py (loc=(0, 0.14, 1.84), lens=50mm, sensor=36mm)
-    cam_z = 1.84
-    cam_y = 0.14
-    world_w = cam_z * (36.0 / 50.0)  # 1.3248 m
+    # Camera math matching build_blender_scene.py (loc=(0, 0.135, 1.695), lens=50mm, sensor=36mm)
+    cam_z = 1.695
+    cam_y = 0.135
+    world_w = cam_z * (36.0 / 50.0)
     world_h = world_w * (res_y / res_x)
     y_top = cam_y + world_h * 0.5
     key_back_y = 0.153
@@ -106,15 +107,16 @@ def render_and_composite(
     ps = ParticleSystem(notes)
     font_title = load_font(int(res_y * 0.075))
     font_sub = load_light_font(int(res_y * 0.032))
-    font_wm = load_light_font(int(res_y * 0.022))
+    font_wm = load_light_font(int(res_y * 0.018))
 
-    # Pre-render static watermark overlay for bottom band
+    # Pre-render centered wide-tracked classic serif watermark directly below the keyboard
     wm_layer = Image.new("RGBA", (res_x, res_y), (0, 0, 0, 0))
-    wm_draw = ImageDraw.Draw(wm_layer)
-    wm_text = "PIANO HAND STUDIO"
-    bbox = wm_draw.textbbox((0, 0), wm_text, font=font_wm)
-    tw = bbox[2] - bbox[0]
-    wm_draw.text((res_x - tw - int(res_x * 0.025), int(res_y * 0.93)), wm_text, font=font_wm, fill=(165, 158, 200, 115))
+    if watermark.strip():
+        wm_draw = ImageDraw.Draw(wm_layer)
+        wm_text = " ".join(watermark.strip().upper())
+        bbox = wm_draw.textbbox((0, 0), wm_text, font=font_wm)
+        tw = bbox[2] - bbox[0]
+        wm_draw.text(((res_x - tw) // 2, int(res_y * 0.895)), wm_text, font=font_wm, fill=(205, 198, 215, 112))
 
     # Open FFmpeg rawvideo pipe + audio mux (unless saving single PNG previews)
     proc = None
@@ -302,6 +304,7 @@ if __name__ == "__main__":
     parser.add_argument("--res-y", type=int, default=720)
     parser.add_argument("--title", default="Nocturne in C Minor")
     parser.add_argument("--subtitle", default="PIANO HAND STUDIO")
+    parser.add_argument("--watermark", default="PIANO HAND STUDIO")
     parser.add_argument("--preview-frames", default=None)
     parser.add_argument("--preview-dir", default=None)
     args = parser.parse_args()
@@ -314,6 +317,7 @@ if __name__ == "__main__":
         Path(args.out),
         title=args.title,
         subtitle=args.subtitle,
+        watermark=args.watermark,
         res_x=args.res_x,
         res_y=args.res_y,
         vfx_dir=Path(args.vfx_dir) if args.vfx_dir else None,
