@@ -25,8 +25,28 @@ from midi_fingering import (
 )
 
 
+TEXTURE_DIR = Path(__file__).resolve().parent.parent / "assets" / "textures"
+
+
+def _add_pbr_tex(
+    nt: bpy.types.NodeTree,
+    tex_path: Path,
+    mapping_node: bpy.types.Node,
+    colorspace: str = "Non-Color",
+) -> bpy.types.Node:
+    """Load seamless PBR map with BOX projection."""
+    tex = nt.nodes.new("ShaderNodeTexImage")
+    img = bpy.data.images.load(str(tex_path), check_existing=True)
+    img.colorspace_settings.name = colorspace
+    tex.image = img
+    tex.projection = "BOX"
+    tex.projection_blend = 0.25
+    nt.links.new(mapping_node.outputs["Vector"], tex.inputs["Vector"])
+    return tex
+
+
 def make_key_material(name: str, is_black: bool) -> bpy.types.Material:
-    """Realistic textured ivory or ebony-grain key shader with subtle localized press reflection."""
+    """Real-world textured ivory or carved ebony key shader with key-gap AO and localized strike emission."""
     mat = bpy.data.materials.new(name)
     mat.use_nodes = True
     nt = mat.node_tree
@@ -36,50 +56,43 @@ def make_key_material(name: str, is_black: bool) -> bpy.types.Material:
     bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
     tex_coord = nt.nodes.new("ShaderNodeTexCoord")
 
-    # Longitudinal wood/ivory grain along key Y axis
     mapping = nt.nodes.new("ShaderNodeMapping")
-    mapping.inputs["Scale"].default_value = (14.0, 1.4, 8.0)
+    mapping.inputs["Scale"].default_value = (6.0, 2.2, 6.0)
+    nt.links.new(tex_coord.outputs["Object"], mapping.inputs["Vector"])
 
-    noise = nt.nodes.new("ShaderNodeTexNoise")
-    noise.inputs["Scale"].default_value = 28.0
-    noise.inputs["Detail"].default_value = 6.0
-    noise.inputs["Roughness"].default_value = 0.6
+    prefix = "ebony" if is_black else "ivory"
+    tex_alb = _add_pbr_tex(nt, TEXTURE_DIR / f"{prefix}_albedo.png", mapping, "sRGB")
+    tex_rgh = _add_pbr_tex(nt, TEXTURE_DIR / f"{prefix}_roughness.png", mapping, "Non-Color")
+    tex_bmp = _add_pbr_tex(nt, TEXTURE_DIR / f"{prefix}_bump.png", mapping, "Non-Color")
 
-    mix_col = nt.nodes.new("ShaderNodeMix")
-    mix_col.data_type = "RGBA"
+    mix_tint = nt.nodes.new("ShaderNodeMix")
+    mix_tint.data_type = "RGBA"
+    mix_tint.blend_type = "MULTIPLY"
+    mix_tint.inputs["Factor"].default_value = 1.0
+    mix_tint.inputs["B"].default_value = (0.38, 0.36, 0.35, 1.0) if is_black else (0.94, 0.93, 0.91, 1.0)
 
-    map_r = nt.nodes.new("ShaderNodeMapRange")
     bump = nt.nodes.new("ShaderNodeBump")
     bump.inputs["Distance"].default_value = 0.0005
 
     if is_black:
-        mix_col.inputs["A"].default_value = (0.006, 0.005, 0.005, 1.0)
-        mix_col.inputs["B"].default_value = (0.017, 0.013, 0.011, 1.0)
-        map_r.inputs["To Min"].default_value = 0.24
-        map_r.inputs["To Max"].default_value = 0.36
-        bump.inputs["Strength"].default_value = 0.06
+        bump.inputs["Strength"].default_value = 0.16
         if "Specular IOR Level" in bsdf.inputs:
-            bsdf.inputs["Specular IOR Level"].default_value = 0.28
+            bsdf.inputs["Specular IOR Level"].default_value = 0.18
         if "Coat Weight" in bsdf.inputs:
-            bsdf.inputs["Coat Weight"].default_value = 0.22
-            bsdf.inputs["Coat Roughness"].default_value = 0.18
+            bsdf.inputs["Coat Weight"].default_value = 0.0
         em_color = (0.48, 0.28, 0.95, 1.0)
     else:
-        mix_col.inputs["A"].default_value = (0.76, 0.72, 0.65, 1.0)
-        mix_col.inputs["B"].default_value = (0.85, 0.82, 0.76, 1.0)
-        map_r.inputs["To Min"].default_value = 0.14
-        map_r.inputs["To Max"].default_value = 0.22
-        bump.inputs["Strength"].default_value = 0.025
+        bump.inputs["Strength"].default_value = 0.07
         if "Specular IOR Level" in bsdf.inputs:
-            bsdf.inputs["Specular IOR Level"].default_value = 0.45
+            bsdf.inputs["Specular IOR Level"].default_value = 0.34
         if "Coat Weight" in bsdf.inputs:
-            bsdf.inputs["Coat Weight"].default_value = 0.55
-            bsdf.inputs["Coat Roughness"].default_value = 0.08
+            bsdf.inputs["Coat Weight"].default_value = 0.26
+            bsdf.inputs["Coat Roughness"].default_value = 0.14
         em_color = (0.55, 0.40, 1.0, 1.0)
 
     bsdf.inputs["Emission Color"].default_value = em_color
 
-    # Very subtle localized bounce glow ONLY at the back 18% of the key where the magical note hits
+    # Localized strike glow ONLY at the back 18% of the key
     sep_xyz = nt.nodes.new("ShaderNodeSeparateXYZ")
     map_range = nt.nodes.new("ShaderNodeMapRange")
     map_range.clamp = True
@@ -95,13 +108,10 @@ def make_key_material(name: str, is_black: bool) -> bpy.types.Material:
     mult = nt.nodes.new("ShaderNodeMath")
     mult.operation = "MULTIPLY"
 
-    nt.links.new(tex_coord.outputs["Object"], mapping.inputs["Vector"])
-    nt.links.new(mapping.outputs["Vector"], noise.inputs["Vector"])
-    nt.links.new(noise.outputs["Fac"], mix_col.inputs["Factor"])
-    nt.links.new(mix_col.outputs["Result"], bsdf.inputs["Base Color"])
-    nt.links.new(noise.outputs["Fac"], map_r.inputs["Value"])
-    nt.links.new(map_r.outputs["Result"], bsdf.inputs["Roughness"])
-    nt.links.new(noise.outputs["Fac"], bump.inputs["Height"])
+    nt.links.new(tex_alb.outputs["Color"], mix_tint.inputs["A"])
+    nt.links.new(mix_tint.outputs["Result"], bsdf.inputs["Base Color"])
+    nt.links.new(tex_rgh.outputs["Color"], bsdf.inputs["Roughness"])
+    nt.links.new(tex_bmp.outputs["Color"], bump.inputs["Height"])
     nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
 
     nt.links.new(tex_coord.outputs["Generated"], sep_xyz.inputs["Vector"])
@@ -114,7 +124,7 @@ def make_key_material(name: str, is_black: bool) -> bpy.types.Material:
 
 
 def make_wood_lacquer_material(name: str) -> bpy.types.Material:
-    """Rich dark satin-ebony/espresso wood grain piano case under clear lacquer."""
+    """Quarter-sawn walnut/espresso hardwood piano case with pore bump and satin lacquer."""
     mat = bpy.data.materials.new(name)
     mat.use_nodes = True
     nt = mat.node_tree
@@ -123,42 +133,27 @@ def make_wood_lacquer_material(name: str) -> bpy.types.Material:
     out = nt.nodes.new("ShaderNodeOutputMaterial")
     bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
     if "Coat Weight" in bsdf.inputs:
-        bsdf.inputs["Coat Weight"].default_value = 0.65
-        bsdf.inputs["Coat Roughness"].default_value = 0.09
+        bsdf.inputs["Coat Weight"].default_value = 0.58
+        bsdf.inputs["Coat Roughness"].default_value = 0.11
     if "Specular IOR Level" in bsdf.inputs:
-        bsdf.inputs["Specular IOR Level"].default_value = 0.30
+        bsdf.inputs["Specular IOR Level"].default_value = 0.34
 
     tex_coord = nt.nodes.new("ShaderNodeTexCoord")
     mapping = nt.nodes.new("ShaderNodeMapping")
-    mapping.inputs["Scale"].default_value = (1.5, 14.0, 4.0)
+    mapping.inputs["Scale"].default_value = (2.2, 6.5, 4.0)
+    nt.links.new(tex_coord.outputs["Object"], mapping.inputs["Vector"])
 
-    wave = nt.nodes.new("ShaderNodeTexWave")
-    wave.wave_type = "BANDS"
-    wave.bands_direction = "Y"
-    wave.inputs["Scale"].default_value = 18.0
-    wave.inputs["Distortion"].default_value = 4.5
-    wave.inputs["Detail"].default_value = 4.0
-
-    mix_col = nt.nodes.new("ShaderNodeMix")
-    mix_col.data_type = "RGBA"
-    mix_col.inputs["A"].default_value = (0.008, 0.005, 0.004, 1.0)
-    mix_col.inputs["B"].default_value = (0.028, 0.015, 0.009, 1.0)
-
-    map_r = nt.nodes.new("ShaderNodeMapRange")
-    map_r.inputs["To Min"].default_value = 0.16
-    map_r.inputs["To Max"].default_value = 0.30
+    tex_alb = _add_pbr_tex(nt, TEXTURE_DIR / "wood_albedo.png", mapping, "sRGB")
+    tex_rgh = _add_pbr_tex(nt, TEXTURE_DIR / "wood_roughness.png", mapping, "Non-Color")
+    tex_bmp = _add_pbr_tex(nt, TEXTURE_DIR / "wood_bump.png", mapping, "Non-Color")
 
     bump = nt.nodes.new("ShaderNodeBump")
-    bump.inputs["Strength"].default_value = 0.05
-    bump.inputs["Distance"].default_value = 0.0006
+    bump.inputs["Strength"].default_value = 0.14
+    bump.inputs["Distance"].default_value = 0.0008
 
-    nt.links.new(tex_coord.outputs["Object"], mapping.inputs["Vector"])
-    nt.links.new(mapping.outputs["Vector"], wave.inputs["Vector"])
-    nt.links.new(wave.outputs["Fac"], mix_col.inputs["Factor"])
-    nt.links.new(mix_col.outputs["Result"], bsdf.inputs["Base Color"])
-    nt.links.new(wave.outputs["Fac"], map_r.inputs["Value"])
-    nt.links.new(map_r.outputs["Result"], bsdf.inputs["Roughness"])
-    nt.links.new(wave.outputs["Fac"], bump.inputs["Height"])
+    nt.links.new(tex_alb.outputs["Color"], bsdf.inputs["Base Color"])
+    nt.links.new(tex_rgh.outputs["Color"], bsdf.inputs["Roughness"])
+    nt.links.new(tex_bmp.outputs["Color"], bump.inputs["Height"])
     nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
     nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
     return mat
@@ -170,17 +165,24 @@ def make_felt_material(name: str) -> bpy.types.Material:
     mat.use_nodes = True
     nt = mat.node_tree
     bsdf = nt.nodes["Principled BSDF"]
-    bsdf.inputs["Base Color"].default_value = (0.14, 0.006, 0.010, 1.0)
     bsdf.inputs["Roughness"].default_value = 0.96
     if "Specular IOR Level" in bsdf.inputs:
         bsdf.inputs["Specular IOR Level"].default_value = 0.02
-    noise = nt.nodes.new("ShaderNodeTexNoise")
-    noise.inputs["Scale"].default_value = 450.0
-    noise.inputs["Detail"].default_value = 8.0
+    if "Sheen Weight" in bsdf.inputs:
+        bsdf.inputs["Sheen Weight"].default_value = 0.55
+
+    tex_coord = nt.nodes.new("ShaderNodeTexCoord")
+    mapping = nt.nodes.new("ShaderNodeMapping")
+    mapping.inputs["Scale"].default_value = (18.0, 18.0, 18.0)
+    nt.links.new(tex_coord.outputs["Object"], mapping.inputs["Vector"])
+
+    tex_alb = _add_pbr_tex(nt, TEXTURE_DIR / "felt_albedo.png", mapping, "sRGB")
+    tex_bmp = _add_pbr_tex(nt, TEXTURE_DIR / "felt_bump.png", mapping, "Non-Color")
     bump = nt.nodes.new("ShaderNodeBump")
-    bump.inputs["Strength"].default_value = 0.25
-    bump.inputs["Distance"].default_value = 0.001
-    nt.links.new(noise.outputs["Fac"], bump.inputs["Height"])
+    bump.inputs["Strength"].default_value = 0.35
+    bump.inputs["Distance"].default_value = 0.0012
+    nt.links.new(tex_alb.outputs["Color"], bsdf.inputs["Base Color"])
+    nt.links.new(tex_bmp.outputs["Color"], bump.inputs["Height"])
     nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
     return mat
 
@@ -378,34 +380,38 @@ def setup_hand_ik_rig() -> dict:
             bpy.context.scene.collection.objects.link(t_empty)
             targets["tips"][side][fi] = t_empty
 
-            # Anatomical curl limits: never hyperextend backward or balloon via ik_stretch
+            # Zero ik_stretch + tight backward extension limits prevent any finger ballooning/folding
             if fi > 1:
                 fb1 = pb[f"finger{fi}-1.{side}"]
                 fb1.lock_ik_y = True
                 fb1.use_ik_limit_x = True
-                fb1.ik_min_x = math.radians(-12)
-                fb1.ik_max_x = math.radians(74)
+                fb1.ik_min_x = math.radians(-14)
+                fb1.ik_max_x = math.radians(72)
                 fb1.use_ik_limit_z = True
                 spread = 18 if fi == 5 else (15 if fi == 2 else 12)
                 fb1.ik_min_z = math.radians(-spread)
                 fb1.ik_max_z = math.radians(spread)
-                fb1.ik_stretch = 0.02
+                fb1.ik_stretch = 0.0
 
                 fb2 = pb[f"finger{fi}-2.{side}"]
                 fb2.lock_ik_y = True
                 fb2.lock_ik_z = True
                 fb2.use_ik_limit_x = True
-                fb2.ik_min_x = math.radians(-8)
-                fb2.ik_max_x = math.radians(76)
+                fb2.ik_min_x = math.radians(-14)
+                fb2.ik_max_x = math.radians(72)
+                fb2.ik_stretch = 0.0
 
                 fb3 = pb[f"finger{fi}-3.{side}"]
                 fb3.lock_ik_y = True
                 fb3.lock_ik_z = True
                 fb3.use_ik_limit_x = True
-                fb3.ik_min_x = math.radians(-64)
-                fb3.ik_max_x = math.radians(20)
+                fb3.ik_min_x = math.radians(-58)
+                fb3.ik_max_x = math.radians(18)
+                fb3.ik_stretch = 0.0
             else:
-                pb[f"finger1-1.{side}"].ik_stretch = 0.03
+                pb[f"finger1-1.{side}"].ik_stretch = 0.0
+                pb[f"finger1-2.{side}"].ik_stretch = 0.0
+                pb[f"finger1-3.{side}"].ik_stretch = 0.0
 
             c_tip = tip_bone.constraints.new("IK")
             c_tip.target = t_empty
@@ -493,27 +499,30 @@ def setup_camera_and_lighting(res_x: int, res_y: int, samples: int, border_only:
     cam.data.clip_end = 10.0
     scene.camera = cam
 
-    # Dark-room moody contrast: ONE warm tungsten overhead piano lamp focused ONLY on the piano & hands
-    bpy.ops.object.light_add(type="SPOT", location=(0.0, -0.30, 0.96), rotation=(math.radians(20), 0.0, 0.0))
+    # Board-only focused barndoor lighting: positioned slightly behind the fallboard angled down (-14 deg)
+    # so specular mirror reflection does not blow out keytops/gloves straight into the overhead camera
+    bpy.ops.object.light_add(type="AREA", location=(0.0, 0.24, 0.72), rotation=(math.radians(-14), 0.0, 0.0))
     piano_lamp = bpy.context.active_object
-    piano_lamp.data.energy = 85.0
-    piano_lamp.data.color = (1.0, 0.78, 0.54)  # warm 3200K tungsten light
-    piano_lamp.data.spot_size = math.radians(66)
-    piano_lamp.data.spot_blend = 0.68
-    piano_lamp.data.shadow_soft_size = 0.022
+    piano_lamp.data.shape = "RECTANGLE"
+    piano_lamp.data.size = 1.24
+    piano_lamp.data.size_y = 0.11
+    piano_lamp.data.energy = 3.2
+    piano_lamp.data.color = (1.0, 0.78, 0.54)  # warm 3200K tungsten overhead piano lamp
+    if hasattr(piano_lamp.data, "spread"):
+        piano_lamp.data.spread = math.radians(24)
     piano_lamp.data.use_shadow = True
 
-    # Very faint warm-amber rim grazers so matte black gloves separate cleanly from ebony keys
-    for sx in (-0.65, 0.65):
-        bpy.ops.object.light_add(type="SPOT", location=(sx, 0.25, 0.36), rotation=(math.radians(-42), math.radians(-48 if sx < 0 else 48), 0.0))
-        rim = bpy.context.active_object
-        rim.data.energy = 6.0
-        rim.data.color = (1.0, 0.76, 0.52)
-        rim.data.spot_size = math.radians(55)
-        rim.data.spot_blend = 0.85
-        rim.data.use_shadow = False
-        if hasattr(rim.data, "diffuse_factor"):
-            rim.data.diffuse_factor = 0.35
+    # Delicate warm-amber edge rim strictly on the keyboard strip so black leather fingers read cleanly over ebony
+    bpy.ops.object.light_add(type="AREA", location=(0.0, 0.25, 0.19), rotation=(math.radians(-64), 0.0, 0.0))
+    rim = bpy.context.active_object
+    rim.data.shape = "RECTANGLE"
+    rim.data.size = 1.22
+    rim.data.size_y = 0.025
+    rim.data.energy = 0.25
+    rim.data.color = (1.0, 0.76, 0.52)
+    if hasattr(rim.data, "spread"):
+        rim.data.spread = math.radians(26)
+    rim.data.use_shadow = False
 
     if engine.upper() == "CYCLES":
         scene.render.engine = "CYCLES"

@@ -134,117 +134,119 @@ def create_fingernail_material(name: str = "RealFingernail") -> bpy.types.Materi
     return mat
 
 
+def _add_pbr_tex(
+    nt: bpy.types.NodeTree,
+    tex_path: Path,
+    mapping_node: bpy.types.Node,
+    colorspace: str = "Non-Color",
+) -> bpy.types.Node:
+    """Load and pack a tileable PBR texture image with seamless BOX projection."""
+    tex = nt.nodes.new("ShaderNodeTexImage")
+    img = bpy.data.images.load(str(tex_path), check_existing=True)
+    img.colorspace_settings.name = colorspace
+    if not img.packed_file:
+        img.pack()
+    tex.image = img
+    tex.projection = "BOX"
+    tex.projection_blend = 0.25
+    nt.links.new(mapping_node.outputs["Vector"], tex.inputs["Vector"])
+    return tex
+
+
 def create_black_glove_material(name: str = "BlackPianistGlove") -> bpy.types.Material:
-    """Real textured dark lambskin/suede pianist glove with fine leather grain & crease roughness."""
+    """Real textured dark grained lambskin/leather pianist glove with AO crease depth & satin pore sheen."""
     mat = bpy.data.materials.new(name)
     mat.use_nodes = True
     nt = mat.node_tree
     nt.nodes.clear()
 
+    tex_dir = Path(__file__).resolve().parent.parent / "assets" / "textures"
     out = nt.nodes.new("ShaderNodeOutputMaterial")
     bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
     if "Specular IOR Level" in bsdf.inputs:
-        bsdf.inputs["Specular IOR Level"].default_value = 0.34
+        bsdf.inputs["Specular IOR Level"].default_value = 0.26
     if "Sheen Weight" in bsdf.inputs:
-        bsdf.inputs["Sheen Weight"].default_value = 0.18
+        bsdf.inputs["Sheen Weight"].default_value = 0.22
+    if "Coat Weight" in bsdf.inputs:
+        bsdf.inputs["Coat Weight"].default_value = 0.0
 
     tex_coord = nt.nodes.new("ShaderNodeTexCoord")
-    vor = nt.nodes.new("ShaderNodeTexVoronoi")
-    vor.inputs["Scale"].default_value = 520.0
-    vor.feature = "F1"
+    mapping = nt.nodes.new("ShaderNodeMapping")
+    mapping.inputs["Scale"].default_value = (13.0, 13.0, 13.0)
+    nt.links.new(tex_coord.outputs["Object"], mapping.inputs["Vector"])
 
-    noise = nt.nodes.new("ShaderNodeTexNoise")
-    noise.inputs["Scale"].default_value = 45.0
-    noise.inputs["Detail"].default_value = 6.0
+    tex_alb = _add_pbr_tex(nt, tex_dir / "glove_albedo.png", mapping, "sRGB")
+    tex_rgh = _add_pbr_tex(nt, tex_dir / "glove_roughness.png", mapping, "Non-Color")
+    tex_bmp = _add_pbr_tex(nt, tex_dir / "glove_bump.png", mapping, "Non-Color")
 
-    mix_col = nt.nodes.new("ShaderNodeMix")
-    mix_col.data_type = "RGBA"
-    mix_col.inputs["A"].default_value = (0.011, 0.010, 0.011, 1.0)
-    mix_col.inputs["B"].default_value = (0.026, 0.024, 0.025, 1.0)
+    ao = nt.nodes.new("ShaderNodeAmbientOcclusion")
+    ao.samples = 2
+    ao.inputs["Distance"].default_value = 0.018
+    ao_ramp = nt.nodes.new("ShaderNodeMapRange")
+    ao_ramp.inputs["From Min"].default_value = 0.2
+    ao_ramp.inputs["From Max"].default_value = 1.0
+    ao_ramp.inputs["To Min"].default_value = 0.28
+    ao_ramp.inputs["To Max"].default_value = 0.55
 
-    map_r = nt.nodes.new("ShaderNodeMapRange")
-    map_r.inputs["To Min"].default_value = 0.38
-    map_r.inputs["To Max"].default_value = 0.64
-
-    mix_bump = nt.nodes.new("ShaderNodeMath")
-    mix_bump.operation = "MULTIPLY_ADD"
-    mix_bump.inputs[1].default_value = 0.65
+    mix_ao = nt.nodes.new("ShaderNodeMix")
+    mix_ao.data_type = "RGBA"
+    mix_ao.blend_type = "MULTIPLY"
+    mix_ao.inputs["Factor"].default_value = 1.0
 
     bump = nt.nodes.new("ShaderNodeBump")
-    bump.inputs["Strength"].default_value = 0.16
-    bump.inputs["Distance"].default_value = 0.0008
+    bump.inputs["Strength"].default_value = 0.32
+    bump.inputs["Distance"].default_value = 0.0012
 
-    nt.links.new(tex_coord.outputs["Object"], vor.inputs["Vector"])
-    nt.links.new(tex_coord.outputs["Object"], noise.inputs["Vector"])
-    nt.links.new(noise.outputs["Fac"], mix_col.inputs["Factor"])
-    nt.links.new(mix_col.outputs["Result"], bsdf.inputs["Base Color"])
-    nt.links.new(noise.outputs["Fac"], map_r.inputs["Value"])
-    nt.links.new(map_r.outputs["Result"], bsdf.inputs["Roughness"])
-    nt.links.new(vor.outputs["Distance"], mix_bump.inputs[0])
-    nt.links.new(noise.outputs["Fac"], mix_bump.inputs[2])
-    nt.links.new(mix_bump.outputs["Value"], bump.inputs["Height"])
+    nt.links.new(tex_alb.outputs["Color"], mix_ao.inputs["A"])
+    nt.links.new(ao.outputs["AO"], ao_ramp.inputs["Value"])
+    nt.links.new(ao_ramp.outputs["Result"], mix_ao.inputs["B"])
+    nt.links.new(mix_ao.outputs["Result"], bsdf.inputs["Base Color"])
+    nt.links.new(tex_rgh.outputs["Color"], bsdf.inputs["Roughness"])
+    nt.links.new(tex_bmp.outputs["Color"], bump.inputs["Height"])
     nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
     nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
     return mat
 
 
 def create_white_sleeve_material(name: str = "WhiteShirtSleeve") -> bpy.types.Material:
-    """Real textured woven cotton-twill dress shirt sleeve (realistic dim-room albedo, zero neon glow)."""
+    """Real textured woven cotton-twill dress shirt sleeve with cuff AO & natural fabric fold response."""
     mat = bpy.data.materials.new(name)
     mat.use_nodes = True
     nt = mat.node_tree
     nt.nodes.clear()
 
+    tex_dir = Path(__file__).resolve().parent.parent / "assets" / "textures"
     out = nt.nodes.new("ShaderNodeOutputMaterial")
     bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
     if "Sheen Weight" in bsdf.inputs:
-        bsdf.inputs["Sheen Weight"].default_value = 0.25
+        bsdf.inputs["Sheen Weight"].default_value = 0.32
     if "Specular IOR Level" in bsdf.inputs:
-        bsdf.inputs["Specular IOR Level"].default_value = 0.10
+        bsdf.inputs["Specular IOR Level"].default_value = 0.08
 
     tex_coord = nt.nodes.new("ShaderNodeTexCoord")
-    wave_u = nt.nodes.new("ShaderNodeTexWave")
-    wave_u.wave_type = "BANDS"
-    wave_u.bands_direction = "X"
-    wave_u.inputs["Scale"].default_value = 340.0
-    wave_u.inputs["Distortion"].default_value = 0.6
+    mapping = nt.nodes.new("ShaderNodeMapping")
+    mapping.inputs["Scale"].default_value = (14.0, 14.0, 14.0)
+    nt.links.new(tex_coord.outputs["Object"], mapping.inputs["Vector"])
 
-    wave_v = nt.nodes.new("ShaderNodeTexWave")
-    wave_v.wave_type = "BANDS"
-    wave_v.bands_direction = "Y"
-    wave_v.inputs["Scale"].default_value = 340.0
-    wave_v.inputs["Distortion"].default_value = 0.6
+    tex_alb = _add_pbr_tex(nt, tex_dir / "cotton_albedo.png", mapping, "sRGB")
+    tex_rgh = _add_pbr_tex(nt, tex_dir / "cotton_roughness.png", mapping, "Non-Color")
+    tex_bmp = _add_pbr_tex(nt, tex_dir / "cotton_bump.png", mapping, "Non-Color")
 
-    weave_add = nt.nodes.new("ShaderNodeMath")
-    weave_add.operation = "ADD"
-
-    noise = nt.nodes.new("ShaderNodeTexNoise")
-    noise.inputs["Scale"].default_value = 28.0
-    noise.inputs["Detail"].default_value = 5.0
-
-    mix_col = nt.nodes.new("ShaderNodeMix")
-    mix_col.data_type = "RGBA"
-    mix_col.inputs["A"].default_value = (0.48, 0.47, 0.45, 1.0)
-    mix_col.inputs["B"].default_value = (0.58, 0.57, 0.55, 1.0)
-
-    map_r = nt.nodes.new("ShaderNodeMapRange")
-    map_r.inputs["To Min"].default_value = 0.72
-    map_r.inputs["To Max"].default_value = 0.88
+    # Subtle fabric warmth tint (~0.68x albedo so cuff never blows out white under stage lighting)
+    mix_dim = nt.nodes.new("ShaderNodeMix")
+    mix_dim.data_type = "RGBA"
+    mix_dim.blend_type = "MULTIPLY"
+    mix_dim.inputs["Factor"].default_value = 1.0
+    mix_dim.inputs["B"].default_value = (0.64, 0.62, 0.59, 1.0)
 
     bump = nt.nodes.new("ShaderNodeBump")
-    bump.inputs["Strength"].default_value = 0.09
-    bump.inputs["Distance"].default_value = 0.0008
+    bump.inputs["Strength"].default_value = 0.18
+    bump.inputs["Distance"].default_value = 0.0010
 
-    nt.links.new(tex_coord.outputs["Object"], wave_u.inputs["Vector"])
-    nt.links.new(tex_coord.outputs["Object"], wave_v.inputs["Vector"])
-    nt.links.new(tex_coord.outputs["Object"], noise.inputs["Vector"])
-    nt.links.new(wave_u.outputs["Fac"], weave_add.inputs[0])
-    nt.links.new(wave_v.outputs["Fac"], weave_add.inputs[1])
-    nt.links.new(noise.outputs["Fac"], mix_col.inputs["Factor"])
-    nt.links.new(mix_col.outputs["Result"], bsdf.inputs["Base Color"])
-    nt.links.new(noise.outputs["Fac"], map_r.inputs["Value"])
-    nt.links.new(map_r.outputs["Result"], bsdf.inputs["Roughness"])
-    nt.links.new(weave_add.outputs["Value"], bump.inputs["Height"])
+    nt.links.new(tex_alb.outputs["Color"], mix_dim.inputs["A"])
+    nt.links.new(mix_dim.outputs["Result"], bsdf.inputs["Base Color"])
+    nt.links.new(tex_rgh.outputs["Color"], bsdf.inputs["Roughness"])
+    nt.links.new(tex_bmp.outputs["Color"], bump.inputs["Height"])
     nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
     nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
     return mat
@@ -426,7 +428,7 @@ def pose_and_isolate_hands(out_blend: Path, style: str = "bare", with_sleeves: b
         va_src = (bdata[f"finger5-1.{side}"].head_local - bdata[f"finger2-1.{side}"].head_local).normalized()
         m_src = make_basis(vf_src, va_src, flip_cross=flip_cross)
 
-        vf_dst = Vector((0.0, 1.0, -0.08)).normalized()
+        vf_dst = Vector((0.0, 1.0, -0.02)).normalized()
         va_dst = Vector((sgn, 0.0, 0.0))
         m_dst = make_basis(vf_dst, va_dst, flip_cross=flip_cross)
 
@@ -456,11 +458,11 @@ def pose_and_isolate_hands(out_blend: Path, style: str = "bare", with_sleeves: b
 
         for f_idx in range(1, 6):
             if f_idx == 1:
-                curl_angles = [(1, 14), (2, 18), (3, 14)]
+                curl_angles = [(1, 6), (2, 10), (3, 8)]
             elif f_idx == 5:
-                curl_angles = [(1, 18), (2, 34), (3, 28)]
+                curl_angles = [(1, 14), (2, 24), (3, 20)]
             else:
-                curl_angles = [(1, 24), (2, 42), (3, 34)]
+                curl_angles = [(1, 10), (2, 18), (3, 14)]
             for seg_idx, deg in curl_angles:
                 bname = f"finger{f_idx}-{seg_idx}.{side}"
                 bone = pb[bname]
@@ -478,7 +480,7 @@ def pose_and_isolate_hands(out_blend: Path, style: str = "bare", with_sleeves: b
     wr_l_world = rig.matrix_world @ pb["wrist.L"].head
     wr_r_world = rig.matrix_world @ pb["wrist.R"].head
     mid_wr = (wr_l_world + wr_r_world) * 0.5
-    rig.location += Vector((-mid_wr.x, -0.035 - mid_wr.y, 0.078 - mid_wr.z))
+    rig.location += Vector((-mid_wr.x, -0.068 - mid_wr.y, 0.066 - mid_wr.z))
     _apply_paired_world_transforms(basemesh, rig)
 
     bpy.context.view_layer.objects.active = basemesh
@@ -516,13 +518,16 @@ def pose_and_isolate_hands(out_blend: Path, style: str = "bare", with_sleeves: b
         assign_fingernail_faces(basemesh, rig, create_fingernail_material("RealFingernail"))
     else:
         disp = basemesh.modifiers.new(name="GloveThickness", type="DISPLACE")
-        disp.strength = 0.0007
+        disp.strength = 0.00045
+        bpy.context.view_layer.objects.active = basemesh
+        bpy.ops.object.modifier_apply(modifier=disp.name)
 
     if with_sleeves:
         build_tailored_sleeves_from_arms(basemesh, rig, sleeve_mat)
 
     arm_mod = basemesh.modifiers.new(name="Armature", type="ARMATURE")
     arm_mod.object = rig
+    arm_mod.use_deform_preserve_volume = True
     sub = basemesh.modifiers.new(name="Subsurf", type="SUBSURF")
     sub.levels = 1
     sub.render_levels = 1
@@ -537,7 +542,7 @@ def pose_and_isolate_hands(out_blend: Path, style: str = "bare", with_sleeves: b
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--style", default="bare", choices=["bare", "gloved"])
+    parser.add_argument("--style", default="gloved", choices=["bare", "gloved"])
     parser.add_argument("--no-sleeves", action="store_true")
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else [])
     root = Path(__file__).resolve().parent.parent

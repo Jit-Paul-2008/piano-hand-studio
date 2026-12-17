@@ -163,13 +163,13 @@ def parse_midi_with_hands(mid_path: Path) -> tuple[list[NoteEvent], float]:
 
 
 REST_FINGER_DX = {
-    "L": {1: 0.0762, 2: 0.0342, 3: -0.0089, 4: -0.0408, 5: -0.0583},
-    "R": {1: -0.0762, 2: -0.0342, 3: 0.0089, 4: 0.0408, 5: 0.0583},
+    "L": {1: 0.0785, 2: 0.0342, 3: -0.0089, 4: -0.0408, 5: -0.0583},
+    "R": {1: -0.0785, 2: -0.0342, 3: 0.0089, 4: 0.0408, 5: 0.0583},
 }
-REST_FINGER_DY = {1: 0.0441, 2: 0.0962, 3: 0.1011, 4: 0.0939, 5: 0.0910}
-REST_FINGER_DZ = {1: -0.0843, 2: -0.0706, 3: -0.0786, 4: -0.0696, 5: -0.0570}
+REST_FINGER_DY = {1: 0.0691, 2: 0.1430, 3: 0.1529, 4: 0.1412, 5: 0.1056}
+REST_FINGER_DZ = {1: -0.0732, 2: -0.0641, 3: -0.0679, 4: -0.0604, 5: -0.0514}
 # Natural asymmetrical Pianist idle lift from PianoVAM (middle slightly higher arch than pinky/index)
-IDLE_ARCH_Z = {1: 0.005, 2: 0.008, 3: 0.011, 4: 0.008, 5: 0.005}
+IDLE_ARCH_Z = {1: 0.008, 2: 0.011, 3: 0.014, 4: 0.011, 5: 0.007}
 
 # Anatomical maximum horizontal span (meters) between pairs of fingers (f_lo < f_hi)
 MAX_FINGER_PAIR_GAP = {
@@ -186,11 +186,21 @@ MAX_FINGER_PAIR_GAP = {
 }
 
 
-def _chord_biomech_penalty(xs: list[float], ordered_fingers: list[int], hand: str) -> float:
-    """Return biomechanical penalty for finger stretch; strongly rejects impossible adjacent stretches like 4+5 on a 5th."""
+def _chord_biomech_penalty(
+    xs: list[float],
+    ordered_fingers: list[int],
+    hand: str,
+    is_blacks: list[bool] | None = None,
+) -> float:
+    """Return biomechanical penalty for finger stretch; strongly rejects impossible stretches & unnecessary thumb-on-black."""
     est_wx = sum(xs[m] - REST_FINGER_DX[hand][ordered_fingers[m]] for m in range(len(xs))) / len(xs)
     reach_err = sum(abs((est_wx + REST_FINGER_DX[hand][ordered_fingers[m]]) - xs[m]) for m in range(len(xs)))
     penalty = reach_err * 95.0
+    chord_span = (max(xs) - min(xs)) if xs else 0.0
+    if is_blacks is not None and chord_span <= 0.122:
+        for m, f_num in enumerate(ordered_fingers):
+            if f_num == 1 and is_blacks[m]:
+                penalty += 6.5
     for a in range(len(xs)):
         for b in range(a + 1, len(xs)):
             f_lo, f_hi = sorted((ordered_fingers[a], ordered_fingers[b]))
@@ -278,7 +288,7 @@ def assign_fingers_transformer(hand_events: list[NoteEvent], hand: str, model_di
             logits = sess.run(None, {inp_name: tok[None, :, :]})[0][0]
             # Avoid thumb on black key if an adjacent white-friendly finger is almost as likely
             if KEY_GEOMS[ev.pitch].is_black:
-                logits[0] -= 2.0
+                logits[0] -= 3.2
             ev.finger = int(np.argmax(logits)) + 1
 
             fidx = ev.finger - 1
@@ -300,17 +310,18 @@ def assign_fingers_transformer(hand_events: list[NoteEvent], hand: str, model_di
                 tok = _build_lumikey_tokens(ev.pitch, finger_last_midi, finger_last_time, lookahead)
                 lg = sess.run(None, {inp_name: tok[None, :, :]})[0][0]
                 if KEY_GEOMS[ev.pitch].is_black:
-                    lg[0] -= 1.8
+                    lg[0] -= 3.5
                 chord_logits.append(lg)
 
             k_clamped = min(len(chord), 5)
             xs = [KEY_GEOMS[e.pitch].x for e in chord]
+            blacks = [KEY_GEOMS[e.pitch].is_black for e in chord]
             best_combo = None
             best_score = -1e9
             for combo in combinations([1, 2, 3, 4, 5], k_clamped):
                 ordered = list(reversed(combo)) if hand == "L" else list(combo)
                 model_score = sum(float(chord_logits[m][ordered[m] - 1]) for m in range(k_clamped))
-                score = model_score - _chord_biomech_penalty(xs, ordered, hand)
+                score = model_score - _chord_biomech_penalty(xs, ordered, hand, blacks)
                 if score > best_score:
                     best_score = score
                     best_combo = ordered
@@ -430,7 +441,7 @@ def plan_hand_trajectories(
             else:
                 groups.append([ev])
 
-        anchors: list[tuple[float, float, float, float, float, float]] = [(0.0, default_wx, -0.036, 0.080, 0.0, 0.0)]
+        anchors: list[tuple[float, float, float, float, float, float]] = [(0.0, default_wx, -0.074, 0.072, 0.0, 0.0)]
         for idx_g, grp in enumerate(groups):
             t_hit = sum(e.start for e in grp) / len(grp)
             t_end = max(e.end for e in grp)
@@ -438,28 +449,32 @@ def plan_hand_trajectories(
             wy_targets = []
             for e in grp:
                 kg = KEY_GEOMS[e.pitch]
-                y_target = 0.024 if (e.finger == 1 and not kg.is_black) else (0.056 if not kg.is_black else kg.y_hit)
+                if e.finger == 1:
+                    y_target = 0.072 if kg.is_black else 0.020
+                else:
+                    y_target = kg.y_hit if kg.is_black else 0.056
                 wy_targets.append(y_target - REST_FINGER_DY[e.finger])
-            wy = max(-0.056, min(-0.014, sum(wy_targets) / len(wy_targets)))
+            wy = max(-0.098, min(-0.036 if any(KEY_GEOMS[e.pitch].is_black and e.finger == 1 for e in grp) else -0.052, sum(wy_targets) / len(wy_targets)))
             max_vel = max(e.velocity for e in grp) / 127.0
-            wz = 0.078 - 0.005 * max_vel
+            has_pinky_white = any(e.finger == 5 and not KEY_GEOMS[e.pitch].is_black for e in grp)
+            wz = (0.064 if has_pinky_white else 0.070) - 0.004 * max_vel
 
             avg_f = sum(e.finger for e in grp) / len(grp)
             sgn = -1.0 if hand == "L" else 1.0
-            # Natural forearm pronation/supination roll toward active side
-            roll_rad = sgn * ((avg_f - 3.0) / 2.0) * math.radians(6.8)
+            # Natural forearm pronation/supination roll toward active side (helps short pinky drop cleanly)
+            roll_rad = sgn * ((avg_f - 3.0) / 2.0) * math.radians(10.5)
             pitch_rad = math.radians(-3.5) if any(KEY_GEOMS[e.pitch].is_black for e in grp) else 0.0
 
             if idx_g > 0 and (t_hit - anchors[-1][0]) > 0.24:
                 prev_a = anchors[-1]
-                anchors.append((t_hit - 0.11, 0.65 * wx + 0.35 * prev_a[1], 0.65 * wy + 0.35 * prev_a[2], 0.085, roll_rad * 0.5, pitch_rad * 0.5))
+                anchors.append((t_hit - 0.11, 0.65 * wx + 0.35 * prev_a[1], 0.65 * wy + 0.35 * prev_a[2], 0.072, roll_rad * 0.5, pitch_rad * 0.5))
 
             anchors.append((t_hit, wx, wy, wz, roll_rad, pitch_rad))
             if t_end - t_hit > 0.18:
                 anchors.append((min(t_end - 0.04, t_hit + 0.35), wx, wy, wz + 0.002, roll_rad, pitch_rad))
 
         last_a = anchors[-1]
-        anchors.append((total_duration, last_a[1], -0.036, 0.080, 0.0, 0.0))
+        anchors.append((total_duration, last_a[1], -0.068, 0.068, 0.0, 0.0))
 
         wrist_traj = []
         wrist_rot = []
@@ -506,8 +521,9 @@ def plan_hand_trajectories(
                 t = f / fps
                 wx_f, wy_f, wz_f = wrist_traj[f]
                 tx = wx_f + REST_FINGER_DX[hand][fi]
-                ty = max(0.014 if fi == 1 else 0.040, wy_f + REST_FINGER_DY[fi])
-                tz = max(0.014, wz_f + REST_FINGER_DZ[fi] + IDLE_ARCH_Z[fi])
+                min_forward_dy = 0.045 if fi == 1 else (0.095 if fi == 5 else 0.108)
+                ty = max(0.012 if fi == 1 else 0.044, wy_f + max(min_forward_dy, REST_FINGER_DY[fi]))
+                tz = max(0.012, wz_f + REST_FINGER_DZ[fi] + IDLE_ARCH_Z[fi])
                 press_depth = 0.0
 
                 matched = None
@@ -519,9 +535,10 @@ def plan_hand_trajectories(
                 if matched is not None:
                     ws, we, ev = matched
                     kg = KEY_GEOMS[ev.pitch]
-                    hover_z = kg.z_top + 0.015
+                    hover_z = kg.z_top + 0.013
                     press_z = kg.z_pressed + 0.0015
-                    ty_hit = kg.y_hit if kg.is_black else (max(0.018, wy_f + REST_FINGER_DY[1]) if fi == 1 else max(0.048, wy_f + REST_FINGER_DY[fi] * 0.94))
+                    min_hit_y = wy_f + min_forward_dy
+                    ty_hit = max(min_hit_y, kg.y_hit) if kg.is_black else (max(0.016, wy_f + REST_FINGER_DY[1]) if fi == 1 else max(0.048, wy_f + REST_FINGER_DY[fi] * 0.96, min_hit_y))
 
                     if t < ev.start:
                         prep_dur = max(0.025, ev.start - ws)
