@@ -1,0 +1,12 @@
+# Copy this folder to songs/<slug>/ (or run: python studio.py new <slug> path/to/file.mid --title "...").
+title = "Song title"
+composer = "Composer (died 1850)"   # shown in the description; check the composition is public domain
+arrangement = "Own arrangement"     # who made the MIDI; it must be yours, public domain or CC0/CC-BY
+midi = "song.mid"
+preset = "final"
+lead_in = 2.0      # seconds of falling notes before the first key is struck
+tail = 2.5         # seconds after the last note
+
+# Optional look overrides (see LOOK in blender/render_scene.py), e.g.
+# [look]
+# note_color = [0.30, 0.06, 1.0]

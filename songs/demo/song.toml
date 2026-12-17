@@ -1,0 +1,7 @@
+title = "Demo"
+composer = ""
+arrangement = "Own MIDI (scripts/create_demo_midi.py)"
+midi = "song.mid"
+preset = "preview"
+lead_in = 2.0
+tail = 2.5

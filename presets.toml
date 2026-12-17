@@ -1,0 +1,18 @@
+# Render quality presets. A song picks one in its song.toml (preset = "final"), or pass --preset on the CLI.
+# chunk_frames: frames per GitHub Actions job. Keep each job well under the 6 h runner limit.
+
+[preview]          # quick look: lower resolution, no motion blur, first 20 s only
+res = "1280x720"
+samples = 12
+fps = 30
+motion_blur = false
+max_seconds = 20
+chunk_frames = 60
+
+[final]
+res = "1920x1080"
+samples = 32
+fps = 30
+motion_blur = true
+max_seconds = 0     # 0 = whole song
+chunk_frames = 60

@@ -539,6 +539,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--style", default="bare", choices=["bare", "gloved"])
     parser.add_argument("--no-sleeves", action="store_true")
+    parser.add_argument("--out", default="", help="output .blend (default assets/piano_hands.blend)")
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else [])
     root = Path(__file__).resolve().parent.parent
-    pose_and_isolate_hands(root / "assets" / "piano_hands.blend", style=args.style, with_sleeves=not args.no_sleeves)
+    out = Path(args.out).resolve() if args.out else root / "assets" / "piano_hands.blend"
+    pose_and_isolate_hands(out, style=args.style, with_sleeves=not args.no_sleeves)

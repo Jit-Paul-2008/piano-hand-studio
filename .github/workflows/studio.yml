@@ -1,0 +1,202 @@
+name: Studio render
+
+# Renders one song folder (songs/<slug>/) into a finished MP4 and publishes it as a GitHub Release.
+# Start it from the Actions tab ("Run workflow"), or push a new/changed songs/<slug>/ folder.
+
+on:
+  workflow_dispatch:
+    inputs:
+      song:
+        description: "Song folder name under songs/"
+        required: true
+        default: "mahabharat"
+      preset:
+        description: "preview (720p, first 20 s) or final (1080p, whole song); empty = song.toml"
+        required: false
+        default: ""
+  push:
+    paths:
+      - "songs/**"
+      - "!songs/_template/**"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: studio-${{ github.ref }}-${{ inputs.song || github.sha }}
+  cancel-in-progress: false
+
+env:
+  BLENDER_VERSION: "4.5.18"
+  BLENDER: ${{ github.workspace }}/.tools/blender/blender
+  BLENDER_USER_RESOURCES: ${{ github.workspace }}/.tools/blender_user
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      slug: ${{ steps.pick.outputs.slug }}
+      preset: ${{ steps.plan.outputs.preset }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Pick the song
+        id: pick
+        run: |
+          if [ -n "${{ inputs.song }}" ]; then
+            slug="${{ inputs.song }}"
+          else
+            slug=$(git diff --name-only HEAD~1 HEAD -- songs | grep -v '^songs/_template/' | cut -d/ -f2 | sort -u | head -1)
+          fi
+          if [ -z "$slug" ] || [ ! -f "songs/$slug/song.toml" ]; then echo "no song to render"; exit 1; fi
+          echo "slug=$slug" >> "$GITHUB_OUTPUT"
+          echo "Song: $slug"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Python packages
+        run: |
+          pip install -q mido numpy scipy pillow
+          pip install -q --no-deps tinysoundfont
+
+      - name: Cache SoundFont
+        uses: actions/cache@v4
+        with:
+          path: .tools/sf2
+          key: sf2-salamander-v3-20200602
+      - name: Download SoundFont if missing
+        run: python studio.py setup
+
+      - name: Plan the performance and render audio
+        id: plan
+        run: |
+          slug="${{ steps.pick.outputs.slug }}"
+          preset="${{ inputs.preset }}"
+          if [ -z "$preset" ]; then
+            preset=$(python -c "import tomllib;print(tomllib.load(open('songs/$slug/song.toml','rb')).get('preset','final'))")
+          fi
+          echo "preset=$preset" >> "$GITHUB_OUTPUT"
+          python studio.py plan "$slug" --preset "$preset"
+          python studio.py audio "$slug" --preset "$preset"
+          echo "matrix=$(python studio.py matrix "$slug" --preset "$preset")" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prep
+          path: |
+            build/${{ steps.pick.outputs.slug }}/${{ steps.plan.outputs.preset }}/plan.json
+            build/${{ steps.pick.outputs.slug }}/${{ steps.plan.outputs.preset }}/audio.wav
+          retention-days: 3
+
+  hands:
+    # Builds the CC0 MakeHuman (MPFB) hand asset once and caches it until the builder script changes.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache Blender
+        id: cache-blender
+        uses: actions/cache@v4
+        with:
+          path: .tools/blender
+          key: blender-${{ env.BLENDER_VERSION }}-linux-x64
+      - name: Download Blender
+        if: steps.cache-blender.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p .tools
+          curl -fsSL -o /tmp/blender.tar.xz "https://download.blender.org/release/Blender4.5/blender-${BLENDER_VERSION}-linux-x64.tar.xz"
+          tar -xf /tmp/blender.tar.xz -C .tools
+          mv ".tools/blender-${BLENDER_VERSION}-linux-x64" .tools/blender
+      - name: Cache hand asset
+        id: cache-hands
+        uses: actions/cache@v4
+        with:
+          path: assets/piano_hands_bare.blend
+          key: hands-bare-${{ hashFiles('scripts/build_hand_asset.py') }}
+      - name: Build hand asset
+        if: steps.cache-hands.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq libxi6 libxrender1 libxkbcommon0 libsm6 libgl1 libegl1
+          mkdir -p "$BLENDER_USER_RESOURCES"
+          curl -fsSL -o /tmp/mpfb.zip "https://extensions.blender.org/download/sha256:c075b3e9b94b8e5556a5f03f4653602d02ea306de08126e8f55ed6dee28a2dad/add-on-mpfb-v2.0.18.zip"
+          "$BLENDER" --command extension install-file -r user_default -e /tmp/mpfb.zip
+          "$BLENDER" -b --python scripts/build_hand_asset.py -- --no-sleeves --out assets/piano_hands_bare.blend
+
+  render:
+    needs: [prepare, hands]
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore Blender
+        uses: actions/cache/restore@v4
+        with:
+          path: .tools/blender
+          key: blender-${{ env.BLENDER_VERSION }}-linux-x64
+          fail-on-cache-miss: true
+      - name: Restore hand asset
+        uses: actions/cache/restore@v4
+        with:
+          path: assets/piano_hands_bare.blend
+          key: hands-bare-${{ hashFiles('scripts/build_hand_asset.py') }}
+          fail-on-cache-miss: true
+      - name: System libraries
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libxi6 libxrender1 libxkbcommon0 libsm6 libgl1 libegl1
+      - uses: actions/download-artifact@v4
+        with:
+          name: prep
+          path: build/${{ needs.prepare.outputs.slug }}/${{ needs.prepare.outputs.preset }}
+      - name: Render frames ${{ matrix.chunk }}
+        run: python3 studio.py render "${{ needs.prepare.outputs.slug }}" --preset "${{ needs.prepare.outputs.preset }}" --frames "${{ matrix.chunk }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frames-${{ matrix.chunk }}
+          path: build/${{ needs.prepare.outputs.slug }}/${{ needs.prepare.outputs.preset }}/frames/
+          retention-days: 3
+
+  compose:
+    needs: [prepare, render]
+    runs-on: ubuntu-latest
+    env:
+      SLUG: ${{ needs.prepare.outputs.slug }}
+      PRESET: ${{ needs.prepare.outputs.preset }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
+          pip install -q pillow
+      - uses: actions/download-artifact@v4
+        with:
+          name: prep
+          path: build/${{ env.SLUG }}/${{ env.PRESET }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: frames-*
+          merge-multiple: true
+          path: build/${{ env.SLUG }}/${{ env.PRESET }}/frames
+      - name: Compose video
+        run: python3 studio.py compose "$SLUG" --preset "$PRESET"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: video-${{ env.SLUG }}-${{ env.PRESET }}
+          path: |
+            build/${{ env.SLUG }}/${{ env.PRESET }}/${{ env.SLUG }}.mp4
+            build/${{ env.SLUG }}/${{ env.PRESET }}/description.txt
+      - name: Publish as a GitHub Release (kept permanently, unlike artifacts)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${SLUG}-${PRESET}-run${{ github.run_number }}"
+          gh release create "$tag" \
+            "build/$SLUG/$PRESET/$SLUG.mp4" "build/$SLUG/$PRESET/description.txt" \
+            --title "$SLUG ($PRESET) #${{ github.run_number }}" \
+            --notes-file "build/$SLUG/$PRESET/description.txt" \
+            --target "${{ github.sha }}"
