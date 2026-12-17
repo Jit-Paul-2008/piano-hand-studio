@@ -32,7 +32,7 @@ function findChromium() {
 
 function parseArgs() {
   const args = process.argv.slice(2);
-  const opts = { resX: 1280, resY: 720, frames: null, startFrame: 0, endFrame: -1, color: 'violet' };
+  const opts = { resX: 1280, resY: 720, frames: null, startFrame: 0, endFrame: -1, color: 'violet', noHands: false };
   for (let i = 0; i < args.length; i++) {
     const k = args[i];
     if (k === '--plan') opts.plan = args[++i];
@@ -43,6 +43,7 @@ function parseArgs() {
     else if (k === '--start-frame') opts.startFrame = parseInt(args[++i], 10);
     else if (k === '--end-frame') opts.endFrame = parseInt(args[++i], 10);
     else if (k === '--color') opts.color = args[++i];
+    else if (k === '--no-hands') opts.noHands = true;
   }
   if (!opts.plan || !opts.outDir) {
     throw new Error('Usage: node render_vfx.mjs --plan <json> --out-dir <dir> [--res-x 1280 --res-y 720]');
@@ -93,8 +94,8 @@ async function main() {
     const page = await browser.newPage({ viewport: { width: opts.resX, height: opts.resY } });
     await page.goto(`http://127.0.0.1:${port}/vfx.html`, { waitUntil: 'networkidle' });
     const meta = await page.evaluate(
-      ({ plan, width, height, color }) => window.initVFX(plan, width, height, 2.4, color),
-      { plan, width: opts.resX, height: opts.resY, color: opts.color }
+      ({ plan, width, height, color, noHands }) => window.initVFX(plan, width, height, 2.4, color, noHands),
+      { plan, width: opts.resX, height: opts.resY, color: opts.color, noHands: opts.noHands }
     );
     console.log(`Three.js VFX initialized (${opts.resX}x${opts.resY}, hitY=${meta.hitY.toFixed(1)})`);
 

@@ -77,15 +77,16 @@ def render_and_composite(
     vfx_dir: Path | None = None,
     preview_frames: list[int] | None = None,
     preview_dir: Path | None = None,
+    no_hands: bool = False,
 ) -> None:
     plan = json.loads(plan_path.read_text())
     fps = plan["fps"]
     n_frames = plan["n_frames"]
     notes = plan["notes"]
 
-    # Camera math matching build_blender_scene.py (loc=(0, 0.135, 1.820), lens=50mm, sensor=36mm)
+    # Camera math matching build_blender_scene.py (loc=(0, cam_y, 1.820), lens=50mm, sensor=36mm)
     cam_z = 1.820
-    cam_y = 0.135
+    cam_y = 0.250 if no_hands else 0.135
     world_w = cam_z * (36.0 / 50.0)
     world_h = world_w * (res_y / res_x)
     y_top = cam_y + world_h * 0.5
@@ -116,7 +117,12 @@ def render_and_composite(
         wm_text = " ".join(watermark.strip().upper())
         bbox = wm_draw.textbbox((0, 0), wm_text, font=font_wm)
         tw = bbox[2] - bbox[0]
-        wm_draw.text(((res_x - tw) // 2, int(res_y * 0.942)), wm_text, font=font_wm, fill=(205, 198, 215, 108))
+        wm_draw.text(
+            ((res_x - tw) // 2, int(res_y * (0.915 if no_hands else 0.942))),
+            wm_text,
+            font=font_wm,
+            fill=(205, 198, 215, 128 if no_hands else 108),
+        )
 
     # Open FFmpeg rawvideo pipe + audio mux (unless saving single PNG previews)
     proc = None
@@ -307,6 +313,7 @@ if __name__ == "__main__":
     parser.add_argument("--watermark", default="PIANO HAND STUDIO")
     parser.add_argument("--preview-frames", default=None)
     parser.add_argument("--preview-dir", default=None)
+    parser.add_argument("--no-hands", action="store_true")
     args = parser.parse_args()
     pframes = [int(x) for x in args.preview_frames.split(",")] if args.preview_frames else None
     pdir = Path(args.preview_dir) if args.preview_dir else None
@@ -323,4 +330,5 @@ if __name__ == "__main__":
         vfx_dir=Path(args.vfx_dir) if args.vfx_dir else None,
         preview_frames=pframes,
         preview_dir=pdir,
+        no_hands=args.no_hands,
     )

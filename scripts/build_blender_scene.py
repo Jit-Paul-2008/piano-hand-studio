@@ -81,23 +81,23 @@ def make_key_material(name: str, is_black: bool, impact_rgb: tuple[float, float,
     mix_tint.blend_type = "MULTIPLY"
     mix_tint.inputs["Factor"].default_value = 1.0
     if is_black:
-        mix_tint.inputs["B"].default_value = (0.015 * key_var, 0.015 * key_var, 0.017 * key_var, 1.0)
+        mix_tint.inputs["B"].default_value = (0.020 * key_var, 0.020 * key_var, 0.022 * key_var, 1.0)
     else:
         mix_tint.inputs["B"].default_value = (0.86 * key_var, 0.83 * key_var, 0.78 * key_var, 1.0)
 
     ao = nt.nodes.new("ShaderNodeAmbientOcclusion")
-    ao.samples = 6
-    ao.inputs["Distance"].default_value = 0.014
+    ao.samples = 8
+    ao.inputs["Distance"].default_value = 0.015
     ao_ramp = nt.nodes.new("ShaderNodeMapRange")
-    ao_ramp.inputs["From Min"].default_value = 0.15
+    ao_ramp.inputs["From Min"].default_value = 0.14
     ao_ramp.inputs["From Max"].default_value = 1.0
-    ao_ramp.inputs["To Min"].default_value = 0.28 if not is_black else 0.30
+    ao_ramp.inputs["To Min"].default_value = 0.24 if not is_black else 0.26
     ao_ramp.inputs["To Max"].default_value = 1.0
 
     mix_ao = nt.nodes.new("ShaderNodeMix")
     mix_ao.data_type = "RGBA"
     mix_ao.blend_type = "MULTIPLY"
-    mix_ao.inputs["Factor"].default_value = 0.92
+    mix_ao.inputs["Factor"].default_value = 0.94
 
     bump = nt.nodes.new("ShaderNodeBump")
     bump.inputs["Distance"].default_value = 0.0004
@@ -105,16 +105,17 @@ def make_key_material(name: str, is_black: bool, impact_rgb: tuple[float, float,
     if is_black:
         bump.inputs["Strength"].default_value = 0.08
         if "Specular IOR Level" in bsdf.inputs:
-            bsdf.inputs["Specular IOR Level"].default_value = 0.05
+            bsdf.inputs["Specular IOR Level"].default_value = 0.28
         if "Coat Weight" in bsdf.inputs:
-            bsdf.inputs["Coat Weight"].default_value = 0.0
+            bsdf.inputs["Coat Weight"].default_value = 0.14
+            bsdf.inputs["Coat Roughness"].default_value = 0.10
     else:
         bump.inputs["Strength"].default_value = 0.04
         if "Specular IOR Level" in bsdf.inputs:
-            bsdf.inputs["Specular IOR Level"].default_value = 0.44
+            bsdf.inputs["Specular IOR Level"].default_value = 0.48
         if "Coat Weight" in bsdf.inputs:
-            bsdf.inputs["Coat Weight"].default_value = 0.40
-            bsdf.inputs["Coat Roughness"].default_value = 0.08
+            bsdf.inputs["Coat Weight"].default_value = 0.46
+            bsdf.inputs["Coat Roughness"].default_value = 0.05
 
     bsdf.inputs["Emission Color"].default_value = (*impact_rgb, 1.0)
 
@@ -283,9 +284,9 @@ def build_88_key_piano(
     case_mat = make_wood_lacquer_material("PianoBlackLacquer")
     brass_mat = make_lacquer_material("ChampagneGold", (0.78, 0.60, 0.30), roughness=0.34, coat=0.15)
     brass_bsdf = brass_mat.node_tree.nodes["Principled BSDF"]
-    brass_bsdf.inputs["Metallic"].default_value = 0.68
+    brass_bsdf.inputs["Metallic"].default_value = 0.72
     brass_bsdf.inputs["Emission Color"].default_value = (0.78, 0.60, 0.30, 1.0)
-    brass_bsdf.inputs["Emission Strength"].default_value = 0.28
+    brass_bsdf.inputs["Emission Strength"].default_value = 0.06
     chrome_mat = make_lacquer_material("DarkChromeTrim", (0.28, 0.29, 0.31), roughness=0.26, coat=0.35)
     chrome_mat.node_tree.nodes["Principled BSDF"].inputs["Metallic"].default_value = 0.92
     oled_mat = make_lacquer_material("CheekOLEDGlass", (0.012, 0.014, 0.018), roughness=0.05, coat=0.95)
@@ -315,11 +316,12 @@ def build_88_key_piano(
         col.objects.link(obj)
         return obj
 
-    # Mirror-lacquer chassis matching PAUL reference piano
+    # Mirror-lacquer chassis matching PAUL reference piano with recessed keybed shadow trench
     add_box("StageFloor", (3.5, 3.0, 0.02), (0.0, 0.0, -0.055), backdrop_mat)
-    add_box("KeybedBase", (total_w + 0.088, WHITE_KEY_LEN_M + 0.082, 0.024), (0.0, WHITE_KEY_LEN_M * 0.5 + 0.008, -0.025), case_mat)
+    add_box("KeybedBase", (total_w + 0.088, WHITE_KEY_LEN_M + 0.082, 0.024), (0.0, WHITE_KEY_LEN_M * 0.5 + 0.008, -0.028), backdrop_mat)
     add_box("FallboardBack", (total_w + 0.088, 0.064, 0.052), (0.0, WHITE_KEY_LEN_M + 0.032, 0.011), case_mat, bevel_w=0.0035)
-    add_box("KeyslipFront", (total_w + 0.088, 0.016, 0.024), (0.0, -0.010, -0.006), case_mat, bevel_w=0.0020)
+    add_box("KeyslipFront", (total_w + 0.088, 0.015, 0.024), (0.0, -0.013, -0.007), case_mat, bevel_w=0.0020)
+    add_box("FallboardDividerTrim", (total_w + 0.008, 0.0018, 0.0022), (0.0, WHITE_KEY_LEN_M + 0.0015, 0.012), chrome_mat)
     add_box("BackFeltStrip", (total_w + 0.004, 0.0055, 0.011), (0.0, WHITE_KEY_LEN_M - 0.001, 0.003), felt_mat)
 
     cheek_w = 0.038
@@ -505,7 +507,7 @@ def setup_hand_ik_rig() -> dict:
     return {"rig": rig, **targets}
 
 
-def animate_scene(plan_path: Path, keys: dict, rig_info: dict, impact_rgb: tuple[float, float, float] = (0.58, 0.28, 1.00)) -> None:
+def animate_scene(plan_path: Path, keys: dict, rig_info: dict | None, impact_rgb: tuple[float, float, float] = (0.58, 0.28, 1.00)) -> None:
     plan = json.loads(plan_path.read_text())
     scene = bpy.context.scene
     scene.render.fps = plan["fps"]
@@ -522,8 +524,8 @@ def animate_scene(plan_path: Path, keys: dict, rig_info: dict, impact_rgb: tuple
         obj, mat, is_black = keys[pitch]
         val_node = mat.node_tree.nodes["KeyGlowAmount"]
         em_inp = val_node.outputs[0]
-        max_angle = math.radians(-4.8 if not is_black else -5.2)
-        max_emit = (0.85 if not is_black else 0.70) if has_impact else 0.0
+        max_angle = math.radians(-5.0 if not is_black else -5.4)
+        max_emit = (1.45 if not is_black else 1.15) if has_impact else 0.0
 
         n_arr = len(arr)
         for frame_idx, v in enumerate(arr):
@@ -541,155 +543,151 @@ def animate_scene(plan_path: Path, keys: dict, rig_info: dict, impact_rgb: tuple
                     for kp in fc.keyframe_points:
                         kp.interpolation = "LINEAR"
 
-    # Animate wrists (with natural roll/yaw), elbow anchors, and all 10 fingertip IK targets
-    for side in ("L", "R"):
-        wr_empty, wr_rest, wr_rot_rest = rig_info["wrist"][side]
-        elb_empty, elb_rest = rig_info["elbow"][side]
-        wr_traj = plan["hands"][side]["wrist"]
-        wr_roll = plan["hands"][side].get("wrist_roll", [0.0] * len(wr_traj))
+    # Animate wrists, elbow anchors, and fingertip IK targets when hand rig is present
+    if rig_info is not None:
+        for side in ("L", "R"):
+            wr_empty, wr_rest, wr_rot_rest = rig_info["wrist"][side]
+            elb_empty, elb_rest = rig_info["elbow"][side]
+            wr_traj = plan["hands"][side]["wrist"]
+            wr_roll = plan["hands"][side].get("wrist_roll", [0.0] * len(wr_traj))
 
-        for frame_idx, (wx, wy, wz) in enumerate(wr_traj):
-            wr_empty.location = (wx, wy, wz)
-            wr_empty.keyframe_insert(data_path="location", frame=frame_idx)
+            for frame_idx, (wx, wy, wz) in enumerate(wr_traj):
+                wr_empty.location = (wx, wy, wz)
+                wr_empty.keyframe_insert(data_path="location", frame=frame_idx)
 
-            roll_rad, pitch_rad = wr_roll[frame_idx] if isinstance(wr_roll[frame_idx], (list, tuple)) else (wr_roll[frame_idx], 0.0)
-            q_delta = Euler((pitch_rad, roll_rad, 0.0), "XYZ").to_quaternion()
-            wr_empty.rotation_quaternion = q_delta @ wr_rot_rest
-            wr_empty.keyframe_insert(data_path="rotation_quaternion", frame=frame_idx)
+                roll_rad, pitch_rad = wr_roll[frame_idx] if isinstance(wr_roll[frame_idx], (list, tuple)) else (wr_roll[frame_idx], 0.0)
+                q_delta = Euler((pitch_rad, roll_rad, 0.0), "XYZ").to_quaternion()
+                wr_empty.rotation_quaternion = q_delta @ wr_rot_rest
+                wr_empty.keyframe_insert(data_path="rotation_quaternion", frame=frame_idx)
 
-            dx = wx - wr_rest.x
-            dy = wy - wr_rest.y
-            elb_empty.location = (elb_rest.x + dx * 0.94, elb_rest.y + dy * 0.72, elb_rest.z)
-            elb_empty.keyframe_insert(data_path="location", frame=frame_idx)
+                dx = wx - wr_rest.x
+                dy = wy - wr_rest.y
+                elb_empty.location = (elb_rest.x + dx * 0.94, elb_rest.y + dy * 0.72, elb_rest.z)
+                elb_empty.keyframe_insert(data_path="location", frame=frame_idx)
 
-        for fi in range(1, 6):
-            tip_empty = rig_info["tips"][side][fi]
-            tip_traj = plan["hands"][side]["tips"][str(fi)]
-            for frame_idx, (tx, ty, tz) in enumerate(tip_traj):
-                tip_empty.location = (tx, ty, tz)
-                tip_empty.keyframe_insert(data_path="location", frame=frame_idx)
+            for fi in range(1, 6):
+                tip_empty = rig_info["tips"][side][fi]
+                tip_traj = plan["hands"][side]["tips"][str(fi)]
+                for frame_idx, (tx, ty, tz) in enumerate(tip_traj):
+                    tip_empty.location = (tx, ty, tz)
+                    tip_empty.keyframe_insert(data_path="location", frame=frame_idx)
 
-    # Interactive colored impact lights casting note-colored bounce onto neighboring keys & hands
-    if has_impact:
-        impact_lights = []
-        for idx_l in range(6):
-            bpy.ops.object.light_add(type="POINT", location=(0.0, 0.132, 0.052))
-            l_obj = bpy.context.active_object
-            l_obj.name = f"ImpactLight_{idx_l}"
-            l_obj.data.color = impact_rgb
-            l_obj.data.energy = 0.0
-            l_obj.data.shadow_soft_size = 0.016
-            l_obj.data.use_shadow = False
-            impact_lights.append(l_obj)
+    # Scene lighting comes SOLELY from the falling note bars & active key impacts
+    light_rgb = (
+        tuple(round(0.80 * c + 0.20 * w, 3) for c, w in zip(impact_rgb, (1.0, 0.96, 0.90)))
+        if has_impact
+        else (0.86, 0.90, 1.00)
+    )
 
-        fps = plan["fps"]
-        notes = plan["notes"]
-        for frame_idx in range(plan["n_frames"]):
-            t = frame_idx / fps
-            active_hits = [
-                n for n in notes
-                if (n["start"] - 0.025) <= t <= (n["end"] + 0.05) and n["pitch"] in keys
-            ]
-            # Sort loudest/spread evenly across keyboard (max 6 point lights per frame)
-            active_hits.sort(key=lambda n: n["pitch"])
-            if len(active_hits) > 6:
-                step = len(active_hits) / 6.0
-                active_hits = [active_hits[int(k * step)] for k in range(6)]
-            for idx_l, l_obj in enumerate(impact_lights):
-                if idx_l < len(active_hits):
-                    n = active_hits[idx_l]
-                    kx = keys[n["pitch"]][0].location.x
-                    vel_f = 0.60 + 0.55 * (n["velocity"] / 127.0)
-                    l_obj.location = (kx, 0.145, 0.022)
-                    l_obj.data.energy = 0.18 * vel_f
-                else:
-                    l_obj.data.energy = 0.0
-                l_obj.keyframe_insert(data_path="location", frame=frame_idx)
-                l_obj.data.keyframe_insert(data_path="energy", frame=frame_idx)
+    impact_lights = []
+    for idx_l in range(8):
+        bpy.ops.object.light_add(type="POINT", location=(0.0, 0.125, 0.068))
+        l_obj = bpy.context.active_object
+        l_obj.name = f"ImpactLight_{idx_l}"
+        l_obj.data.color = light_rgb
+        l_obj.data.energy = 0.0
+        l_obj.data.shadow_soft_size = 0.016
+        l_obj.data.use_shadow = True
+        l_obj.visible_glossy = False
+        impact_lights.append(l_obj)
+
+    fall_lights = []
+    for idx_f in range(6):
+        bpy.ops.object.light_add(type="AREA", location=(0.0, 0.20, 0.095))
+        fl_obj = bpy.context.active_object
+        fl_obj.name = f"FallingNoteLight_{idx_f}"
+        fl_obj.data.shape = "RECTANGLE"
+        fl_obj.data.size = 0.036
+        fl_obj.data.size_y = 0.09
+        fl_obj.data.color = light_rgb
+        fl_obj.data.energy = 0.0
+        if hasattr(fl_obj.data, "spread"):
+            fl_obj.data.spread = math.radians(120)
+        fl_obj.data.use_shadow = True
+        fl_obj.visible_glossy = False
+        fall_lights.append(fl_obj)
+
+    fps = plan["fps"]
+    notes = plan["notes"]
+    for frame_idx in range(plan["n_frames"]):
+        t = frame_idx / fps
+
+        # Active & decaying note strikes bathe nearby keys in falling-note glow
+        active_hits = []
+        for n in notes:
+            if n["pitch"] not in keys:
+                continue
+            if (n["start"] - 0.03) <= t <= (n["end"] + 0.18):
+                att = min(1.0, max(0.0, (t - (n["start"] - 0.03)) / 0.04))
+                rel = 1.0 if t <= n["end"] else max(0.0, 1.0 - (t - n["end"]) / 0.18)
+                active_hits.append((n, att * rel))
+        active_hits.sort(key=lambda item: item[0]["pitch"])
+        if len(active_hits) > 8:
+            step = len(active_hits) / 8.0
+            active_hits = [active_hits[int(k * step)] for k in range(8)]
+        for idx_l, l_obj in enumerate(impact_lights):
+            if idx_l < len(active_hits):
+                n, env = active_hits[idx_l]
+                kx = keys[n["pitch"]][0].location.x
+                vel_f = 0.65 + 0.55 * (n["velocity"] / 127.0)
+                l_obj.location = (kx, 0.125, 0.068)
+                l_obj.data.energy = 0.90 * vel_f * env
+            else:
+                l_obj.data.energy = 0.0
+            l_obj.keyframe_insert(data_path="location", frame=frame_idx)
+            l_obj.data.keyframe_insert(data_path="energy", frame=frame_idx)
+
+        # Upcoming falling bars cast creeping glow onto fallboard & keys before impact
+        upcoming = [
+            n for n in notes
+            if n["pitch"] in keys and 0.0 < (n["start"] - t) <= 1.35
+        ]
+        upcoming.sort(key=lambda n: n["start"] - t)
+        for idx_f, fl_obj in enumerate(fall_lights):
+            if idx_f < len(upcoming):
+                n = upcoming[idx_f]
+                dt = n["start"] - t
+                kx = keys[n["pitch"]][0].location.x
+                y_bar = min(0.28, 0.153 + 0.345 * (dt / 2.4) + 0.015)
+                fl_obj.location = (kx, y_bar, 0.095)
+                direction = Vector((kx, 0.065, 0.015)) - fl_obj.location
+                fl_obj.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
+                vel_f = 0.65 + 0.55 * (n["velocity"] / 127.0)
+                prox = (1.0 - dt / 1.35) ** 1.4
+                fl_obj.data.energy = 0.48 * vel_f * prox
+            else:
+                fl_obj.data.energy = 0.0
+            fl_obj.keyframe_insert(data_path="location", frame=frame_idx)
+            fl_obj.keyframe_insert(data_path="rotation_euler", frame=frame_idx)
+            fl_obj.data.keyframe_insert(data_path="energy", frame=frame_idx)
 
 
-def setup_camera_and_lighting(res_x: int, res_y: int, samples: int, border_only: bool, engine: str = "EEVEE") -> None:
+def setup_camera_and_lighting(res_x: int, res_y: int, samples: int, border_only: bool, engine: str = "EEVEE", no_hands: bool = False) -> None:
     scene = bpy.context.scene
     scene.world = bpy.data.worlds.new("PitchBlackRoom")
     scene.world.use_nodes = True
     scene.world.node_tree.nodes["Background"].inputs["Color"].default_value = (0.0, 0.0, 0.0, 1.0)
     scene.world.node_tree.nodes["Background"].inputs["Strength"].default_value = 0.0
 
-    # Top-down camera framing PAUL piano + all 88 keys + side cheeks cleanly edge-to-edge (world_w = 1.310 m at z=1.82)
-    bpy.ops.object.camera_add(location=(0.0, 0.135, 1.820), rotation=(0.0, 0.0, 0.0))
+    # Top-down camera framing PAUL piano edge-to-edge (cam_y=0.250 puts piano in lower third with 63% falling-note sky)
+    cam_y = 0.250 if no_hands else 0.135
+    bpy.ops.object.camera_add(location=(0.0, cam_y, 1.820), rotation=(0.0, 0.0, 0.0))
     cam = bpy.context.active_object
     cam.data.lens = 50.0
     cam.data.clip_start = 0.05
     cam.data.clip_end = 10.0
     scene.camera = cam
 
-    def aim_at(obj: bpy.types.Object, target: tuple[float, float, float]) -> None:
-        direction = Vector(target) - obj.location
-        obj.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
-
-    # Even overhead studio slit lighting all 88 keys A0-C8 uniformly with tight front-back falloff (angled off-vertical to avoid key glare)
-    bpy.ops.object.light_add(type="AREA", location=(0.0, 0.015, 0.90))
-    overhead_slit = bpy.context.active_object
-    overhead_slit.name = "StudioOverheadSlit"
-    aim_at(overhead_slit, (0.0, 0.085, 0.01))
-    overhead_slit.data.shape = "RECTANGLE"
-    overhead_slit.data.size = 1.38
-    overhead_slit.data.size_y = 0.06
-    overhead_slit.data.energy = 2.05
-    overhead_slit.data.color = (1.0, 0.91, 0.82)  # warm-neutral white 4200K
-    if hasattr(overhead_slit.data, "spread"):
-        overhead_slit.data.spread = math.radians(30)
-    overhead_slit.data.use_shadow = True
-
-    # Sculpted lower-angle raking side-left studio key casting authentic shadow relief along knuckles, veins, tendons & cuffs
-    bpy.ops.object.light_add(type="AREA", location=(-0.82, 0.12, 0.56))
-    sculpt_lamp = bpy.context.active_object
-    sculpt_lamp.name = "StudioSideSculpt"
-    aim_at(sculpt_lamp, (0.0, 0.025, 0.02))
-    sculpt_lamp.data.shape = "RECTANGLE"
-    sculpt_lamp.data.size = 0.44
-    sculpt_lamp.data.size_y = 0.16
-    sculpt_lamp.data.energy = 8.8
-    sculpt_lamp.data.color = (1.0, 0.85, 0.74)  # warm studio sculpting key
-    if hasattr(sculpt_lamp.data, "spread"):
-        sculpt_lamp.data.spread = math.radians(60)
-    sculpt_lamp.data.use_shadow = True
-
-    # Subtle right-front fill so shadow side keeps skin depth without flattening veins/creases
-    bpy.ops.object.light_add(type="AREA", location=(0.45, -0.01, 0.88))
-    fill_lamp = bpy.context.active_object
-    fill_lamp.name = "StudioFillSlit"
-    aim_at(fill_lamp, (0.0, 0.03, 0.02))
-    fill_lamp.data.shape = "RECTANGLE"
-    fill_lamp.data.size = 1.36
-    fill_lamp.data.size_y = 0.14
-    fill_lamp.data.energy = 0.45
-    fill_lamp.data.color = (0.88, 0.92, 1.00)
-    if hasattr(fill_lamp.data, "spread"):
-        fill_lamp.data.spread = math.radians(34)
-    fill_lamp.data.use_shadow = False
-
-    # Crisp raking rear edge rim catching ebony sharp bevels, fingernails & PAUL brushed gold lettering
-    bpy.ops.object.light_add(type="AREA", location=(0.0, 0.25, 0.19), rotation=(math.radians(-68), 0.0, 0.0))
-    rim = bpy.context.active_object
-    rim.name = "EbonyEdgeRim"
-    rim.data.shape = "RECTANGLE"
-    rim.data.size = 1.32
-    rim.data.size_y = 0.025
-    rim.data.energy = 0.34
-    rim.data.color = (1.0, 0.93, 0.85)
-    if hasattr(rim.data, "spread"):
-        rim.data.spread = math.radians(26)
-    rim.data.use_shadow = False
+    # Zero overhead/studio lights: illumination comes strictly from FallingNoteLight_* & ImpactLight_*
 
     if engine.upper() == "CYCLES":
         scene.render.engine = "CYCLES"
         scene.cycles.device = "CPU"
         scene.cycles.samples = samples
         scene.cycles.use_denoising = True
-        scene.cycles.max_bounces = 2
-        scene.cycles.diffuse_bounces = 1
-        scene.cycles.glossy_bounces = 1
+        scene.cycles.max_bounces = 3
+        scene.cycles.diffuse_bounces = 2
+        scene.cycles.glossy_bounces = 2
         scene.cycles.transmission_bounces = 0
         scene.cycles.volume_bounces = 0
         scene.cycles.transparent_max_bounces = 2
@@ -721,12 +719,12 @@ def setup_camera_and_lighting(res_x: int, res_y: int, samples: int, border_only:
         scene.render.border_min_x = 0.0
         scene.render.border_max_x = 1.0
         scene.render.border_min_y = 0.0
-        scene.render.border_max_y = 0.64
+        scene.render.border_max_y = 0.50 if no_hands else 0.64
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--hand-blend", required=True)
+    parser.add_argument("--hand-blend", default="none")
     parser.add_argument("--plan", required=True)
     parser.add_argument("--out-blend", default=None)
     parser.add_argument("--render-dir", default=None)
@@ -738,16 +736,22 @@ def main() -> None:
     parser.add_argument("--res-y", type=int, default=720)
     parser.add_argument("--samples", type=int, default=6)
     parser.add_argument("--engine", default="EEVEE", choices=["EEVEE", "CYCLES"])
-    parser.add_argument("--impact-light", default="violet", choices=list(IMPACT_PALETTES.keys()))
+    parser.add_argument("--impact-light", default="gold", choices=list(IMPACT_PALETTES.keys()))
     parser.add_argument("--brand", default="PAUL")
+    parser.add_argument("--no-hands", action="store_true")
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else [])
 
     impact_rgb = IMPACT_PALETTES[args.impact_light]
-    bpy.ops.wm.open_mainfile(filepath=args.hand_blend)
+    no_hands = args.no_hands or args.hand_blend.lower() == "none"
+    if no_hands:
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        rig_info = None
+    else:
+        bpy.ops.wm.open_mainfile(filepath=args.hand_blend)
+        rig_info = setup_hand_ik_rig()
     keys = build_88_key_piano(impact_rgb=impact_rgb, brand=args.brand)
-    rig_info = setup_hand_ik_rig()
     animate_scene(Path(args.plan), keys, rig_info, impact_rgb=impact_rgb)
-    setup_camera_and_lighting(args.res_x, args.res_y, args.samples, border_only=True, engine=args.engine)
+    setup_camera_and_lighting(args.res_x, args.res_y, args.samples, border_only=True, engine=args.engine, no_hands=no_hands)
 
     if args.out_blend:
         Path(args.out_blend).parent.mkdir(parents=True, exist_ok=True)

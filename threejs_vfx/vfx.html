@@ -29,8 +29,8 @@ const WHITE_KEY_PITCH_M = 0.0235, WHITE_KEY_WIDTH_M = 0.0222, BLACK_KEY_WIDTH_M 
 const BLACK_PC = new Set([1, 3, 6, 8, 10]);
 const BLACK_OFFSET_RATIO = { 1: 0.56, 3: 0.72, 6: 0.54, 8: 0.65, 10: 0.76 };
 
-function buildKeyBounds(resX, resY) {
-  const camZ = 1.820, camY = 0.135;
+function buildKeyBounds(resX, resY, noHands = false) {
+  const camZ = 1.820, camY = noHands ? 0.250 : 0.135;
   const worldW = camZ * (36.0 / 50.0);
   const worldH = worldW * (resY / resX);
   const yTop = camY + worldH * 0.5;
@@ -214,7 +214,7 @@ function mulberry32(a) {
 
 let app = null;
 
-window.initVFX = function(plan, width, height, lookaheadSec = 2.4, colorName = 'violet') {
+window.initVFX = function(plan, width, height, lookaheadSec = 2.4, colorName = 'violet', noHands = false) {
   const theme = VFX_THEMES[colorName] || VFX_THEMES.violet;
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, preserveDrawingBuffer: true });
   renderer.setSize(width, height, false);
@@ -226,13 +226,14 @@ window.initVFX = function(plan, width, height, lookaheadSec = 2.4, colorName = '
   // Orthographic pixel camera: X = [0, width], Y = [height, 0] -> top=0, bottom=-height or Y-up [0..height]
   const camera = new THREE.OrthographicCamera(0, width, height, 0, -100, 100);
 
-  const { keys, hitY } = buildKeyBounds(width, height);
+  const { keys, hitY } = buildKeyBounds(width, height, noHands);
   // Convert top-down hitY (0 at top) into Y-up ortho coordinates
   const hitYUp = height - hitY;
   const pxPerSec = hitY / lookaheadSec;
 
-  // Faint octave guide lines in deep indigo
-  const lineMat = new THREE.LineBasicMaterial({ color: 0x3b2a66, transparent: true, opacity: 0.16 });
+  // Faint theme-matched octave guide lines
+  const guideCol = new THREE.Color(theme.wisp[0], theme.wisp[1], theme.wisp[2]);
+  const lineMat = new THREE.LineBasicMaterial({ color: guideCol, transparent: true, opacity: 0.08 });
   for (let p = 24; p <= MIDI_MAX; p += 12) {
     if (!keys[p]) continue;
     const x = keys[p].cx - keys[p].w * 0.5;

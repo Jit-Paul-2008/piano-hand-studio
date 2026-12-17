@@ -175,15 +175,15 @@ def bake_anatomical_hand_maps(basemesh: bpy.types.Object, rig: bpy.types.Object,
         dips = {fi: bp(f"finger{fi}-3.{side}") for fi in range(1, 6)}
         tips = {fi: bp(f"finger{fi}-3.{side}", tail=True) for fi in range(1, 6)}
 
-        # Dorsal extensor tendons radiating cleanly from wrist toward MCP knuckles
+        # Pronounced mature extensor tendons & lean inter-metacarpal hollows
         for fi in range(2, 6):
             frac_x = (fi - 3.3) * 0.0075 * sgn
-            t_start = wr + np.array([frac_x, -0.006, 0.006], dtype=np.float32)
-            t_end = mcps[fi] + (pips[fi] - mcps[fi]) * 0.25 + np.array([0.0, 0.0, 0.004], dtype=np.float32)
+            t_start = wr + np.array([frac_x, -0.008, 0.006], dtype=np.float32)
+            t_end = mcps[fi] + (pips[fi] - mcps[fi]) * 0.28 + np.array([0.0, 0.0, 0.004], dtype=np.float32)
             d, t = _seg_dist(pts_wiggle, t_start, t_end)
-            end_fade = np.maximum(0.0, np.sin(np.clip(t, 0.0, 1.0) * math.pi)) ** 0.45
-            ridge = np.exp(-(d / 0.0030) ** 2) * end_fade * dorsal
-            gutter = np.exp(-((d - 0.0058) / 0.0032) ** 2) * end_fade * dorsal * np.clip(1.0 - t * 0.25, 0.0, 1.0)
+            end_fade = np.maximum(0.0, np.sin(np.clip(t, 0.0, 1.0) * math.pi)) ** 0.40
+            ridge = np.exp(-(d / 0.0028) ** 2) * end_fade * dorsal
+            gutter = np.exp(-((d - 0.0056) / 0.0032) ** 2) * end_fade * dorsal * np.clip(1.0 - t * 0.20, 0.0, 1.0)
             tendon_ridge = np.maximum(tendon_ridge, np.where(is_side, ridge, 0.0))
             gutter_shade = np.maximum(gutter_shade, np.where(is_side, gutter, 0.0))
 
@@ -194,97 +194,99 @@ def bake_anatomical_hand_maps(basemesh: bpy.types.Object, rig: bpy.types.Object,
             np.where(is_side, np.exp(-(d_th / 0.0028) ** 2) * np.maximum(0.0, np.sin(t_th * math.pi)) * dorsal, 0.0),
         )
 
-        # Asymmetric branching dorsal veins across back of hand + wrist
-        wr_c = wr + np.array([0.0, -0.042, 0.010], dtype=np.float32)
+        # Prominent branching mature dorsal veins across wrist & dorsum
+        wr_c = wr + np.array([0.0, -0.044, 0.010], dtype=np.float32)
         dors_mid = (mcps[2] + mcps[4]) * 0.5 + np.array([0.0, -0.028, 0.008], dtype=np.float32)
         if side == "L":
             vein_paths = [
-                (wr_c + np.array([-0.012, 0.0, 0.0]), wr + np.array([-0.005, 0.028, 0.008]), 0.0029),
-                (wr + np.array([-0.005, 0.028, 0.008]), (mcps[3] + mcps[4]) * 0.5 + np.array([0.0, -0.010, 0.005]), 0.0024),
-                (wr + np.array([0.015, 0.002, 0.008]), (mcps[2] + mcps[3]) * 0.5 + np.array([0.0, -0.006, 0.005]), 0.0026),
-                ((mcps[2] + mcps[3]) * 0.5 + np.array([0.0, -0.020, 0.006]), mcps[2] + np.array([-0.004, -0.004, 0.005]), 0.0020),
-                (dors_mid, mcps[5] + np.array([0.004, -0.016, 0.005]), 0.0021),
-                (wr + np.array([0.020, 0.012, 0.004]), mcps[1] + np.array([0.002, -0.006, 0.006]), 0.0021),
+                (wr_c + np.array([-0.012, 0.0, 0.0]), wr + np.array([-0.005, 0.028, 0.008]), 0.0035),
+                (wr + np.array([-0.005, 0.028, 0.008]), (mcps[3] + mcps[4]) * 0.5 + np.array([0.0, -0.010, 0.005]), 0.0030),
+                (wr + np.array([0.015, 0.002, 0.008]), (mcps[2] + mcps[3]) * 0.5 + np.array([0.0, -0.006, 0.005]), 0.0032),
+                ((mcps[2] + mcps[3]) * 0.5 + np.array([0.0, -0.020, 0.006]), mcps[2] + np.array([-0.004, -0.004, 0.005]), 0.0025),
+                (dors_mid, mcps[5] + np.array([0.004, -0.016, 0.005]), 0.0026),
+                (wr + np.array([0.020, 0.012, 0.004]), mcps[1] + np.array([0.002, -0.006, 0.006]), 0.0026),
             ]
         else:
             vein_paths = [
-                (wr_c + np.array([0.008, 0.0, 0.0]), wr + np.array([0.010, 0.034, 0.008]), 0.0029),
-                (wr + np.array([0.010, 0.034, 0.008]), (mcps[3] + mcps[4]) * 0.5 + np.array([0.002, -0.006, 0.005]), 0.0024),
-                (wr + np.array([-0.016, 0.006, 0.008]), (mcps[2] + mcps[3]) * 0.5 + np.array([-0.002, -0.012, 0.005]), 0.0026),
-                ((mcps[3] + mcps[4]) * 0.5 + np.array([0.0, -0.022, 0.006]), (mcps[4] + mcps[5]) * 0.5 + np.array([0.0, -0.005, 0.005]), 0.0021),
-                (wr + np.array([0.000, 0.020, 0.009]), (mcps[2] + mcps[3]) * 0.5 + np.array([0.003, -0.005, 0.005]), 0.0020),
-                (wr + np.array([-0.018, 0.015, 0.005]), mcps[1] + np.array([-0.003, -0.008, 0.006]), 0.0021),
+                (wr_c + np.array([0.008, 0.0, 0.0]), wr + np.array([0.010, 0.034, 0.008]), 0.0035),
+                (wr + np.array([0.010, 0.034, 0.008]), (mcps[3] + mcps[4]) * 0.5 + np.array([0.002, -0.006, 0.005]), 0.0030),
+                (wr + np.array([-0.016, 0.006, 0.008]), (mcps[2] + mcps[3]) * 0.5 + np.array([-0.002, -0.012, 0.005]), 0.0032),
+                ((mcps[3] + mcps[4]) * 0.5 + np.array([0.0, -0.022, 0.006]), (mcps[4] + mcps[5]) * 0.5 + np.array([0.0, -0.005, 0.005]), 0.0026),
+                (wr + np.array([0.000, 0.020, 0.009]), (mcps[2] + mcps[3]) * 0.5 + np.array([0.003, -0.005, 0.005]), 0.0025),
+                (wr + np.array([-0.018, 0.015, 0.005]), mcps[1] + np.array([-0.003, -0.008, 0.006]), 0.0026),
             ]
 
         for va, vb, vw in vein_paths:
             d_v, t_v = _seg_dist(pts_wiggle, va.astype(np.float32), vb.astype(np.float32))
-            v_prof = np.exp(-((d_v / vw) ** 2)) * (0.68 + 0.32 * np.maximum(0.0, np.sin(np.clip(t_v, 0.0, 1.0) * math.pi))) * dorsal
+            v_prof = np.exp(-((d_v / vw) ** 2)) * (0.72 + 0.28 * np.maximum(0.0, np.sin(np.clip(t_v, 0.0, 1.0) * math.pi))) * dorsal
             vein_field = np.maximum(vein_field, np.where(is_side, v_prof, 0.0))
 
-        # Knuckle horizontal skin-fold wrinkles & vascularity flush at MCP, PIP, DIP
+        # Deeper mature knuckle horizontal skin-fold wrinkles & vascularity at MCP, PIP, DIP
         for fi in range(1, 6):
             ax = pips[fi] - mcps[fi]
             ax = ax / (np.linalg.norm(ax) + 1e-8)
-            for j_pt, j_rad, freq in ((mcps[fi], 0.0110, 460.0), (pips[fi], 0.0082, 520.0), (dips[fi], 0.0065, 560.0)):
+            for j_pt, j_rad, freq in ((mcps[fi], 0.0125, 420.0), (pips[fi], 0.0092, 480.0), (dips[fi], 0.0072, 520.0)):
                 rel = pts - j_pt[None, :]
                 proj = np.dot(rel, ax)
                 lat2 = np.sum(rel * rel, axis=1) - proj * proj
-                env = np.exp(-((proj / j_rad) ** 2) - lat2 / ((j_rad * 1.25) ** 2)) * dorsal
-                folds = np.maximum(0.0, -np.cos((proj + lat2 * 16.0) * freq * 2.0 * math.pi)) ** 1.8
+                env = np.exp(-((proj / j_rad) ** 2) - lat2 / ((j_rad * 1.30) ** 2)) * dorsal
+                folds = np.maximum(0.0, -np.cos((proj + lat2 * 15.0) * freq * 2.0 * math.pi)) ** 1.6
                 c_val = env * folds
                 crease_val = np.maximum(crease_val, np.where(is_side, c_val, 0.0))
                 blush = np.exp(-np.sum(rel * rel, axis=1) / ((j_rad * 1.35) ** 2)) * dorsal
                 knuckle_blush = np.maximum(knuckle_blush, np.where(is_side, blush, 0.0))
 
-            # Subtle warm blush at fingertips
             tip_dist2 = np.sum((pts - tips[fi][None, :]) ** 2, axis=1)
-            tip_blush = np.exp(-tip_dist2 / (0.011 ** 2)) * 0.7
+            tip_blush = np.exp(-tip_dist2 / (0.011 ** 2)) * 0.65
             knuckle_blush = np.maximum(knuckle_blush, np.where(is_side, tip_blush, 0.0))
 
-    # Multi-scale 3D skin pores, uneven melanin/vascular warmth & fine hair micro-texture
-    n_macro = _value_noise_3d(pts, 26.0, 11)
+    # Multi-scale mature epidermis: crepey cross-hatch micro-wrinkles, pores, sun freckles & dorsal hair
+    n_macro = _value_noise_3d(pts, 28.0, 11)
     n_med = _value_noise_3d(pts, 95.0, 22)
     n_pores = _value_noise_3d(pts, 240.0, 33)
     n_micro = _value_noise_3d(pts, 460.0, 44)
+    n_freckle = np.clip((_value_noise_3d(pts, 145.0, 77) - 0.68) / 0.32, 0.0, 1.0) * dorsal
+    cr_pts1 = pts.copy()
+    cr_pts1[:, 1] *= 0.45
+    cr_pts2 = pts.copy()
+    cr_pts2[:, 0] *= 0.45
+    crepe = (0.5 * np.abs(_value_noise_3d(cr_pts1, 310.0, 81) - 0.5) + 0.5 * np.abs(_value_noise_3d(cr_pts2, 310.0, 91) - 0.5)) * dorsal
     fuzz_pts = pts.copy()
     fuzz_pts[:, 1] *= 0.25
-    n_hair = np.clip((_value_noise_3d(fuzz_pts, 380.0, 55) - 0.74) / 0.26, 0.0, 1.0) * dorsal * np.clip((0.025 - pts[:, 1]) / 0.08, 0.0, 1.0)
+    n_hair = np.clip((_value_noise_3d(fuzz_pts, 380.0, 55) - 0.72) / 0.28, 0.0, 1.0) * dorsal * np.clip((0.025 - pts[:, 1]) / 0.08, 0.0, 1.0)
 
-    # Photoreal warm-fair skin palette calibrated for sculpted studio key light (survives OIDN with strong vein/crease contrast)
-    base_ivory = np.array([0.60, 0.39, 0.30], dtype=np.float32)
-    warm_tan = np.array([0.48, 0.28, 0.20], dtype=np.float32)
-    ruddy_flush = np.array([0.55, 0.24, 0.19], dtype=np.float32)
-    vein_col = np.array([0.18, 0.25, 0.28], dtype=np.float32)
-    crease_col = np.array([0.30, 0.14, 0.10], dtype=np.float32)
+    # Mature warm weathered natural human skin tone (non-plastic, rich mid-warm flesh)
+    base_ivory = np.array([0.54, 0.35, 0.27], dtype=np.float32)
+    warm_tan = np.array([0.41, 0.23, 0.17], dtype=np.float32)
+    ruddy_flush = np.array([0.48, 0.21, 0.16], dtype=np.float32)
+    vein_col = np.array([0.15, 0.21, 0.24], dtype=np.float32)
+    crease_col = np.array([0.25, 0.11, 0.08], dtype=np.float32)
 
     mottle = np.clip(0.55 * n_macro + 0.45 * n_med, 0.0, 1.0)[:, None]
-    col = base_ivory[None, :] * (1.0 - 0.62 * mottle) + warm_tan[None, :] * (0.62 * mottle)
-    # Brighter warm highlights along tense extensor tendons, stronger shadow inside metacarpal gutters
-    col *= (1.0 + 0.12 * tendon_ridge[:, None] - 0.22 * gutter_shade[:, None])
-    # Capillary knuckle & fingertip blush
-    col = col * (1.0 - 0.36 * knuckle_blush[:, None]) + ruddy_flush[None, :] * (0.36 * knuckle_blush[:, None])
-    # Subcutaneous veins clearly visible under thin skin
-    vein_w = 0.56 * np.clip(vein_field, 0.0, 1.0)[:, None]
+    col = base_ivory[None, :] * (1.0 - 0.65 * mottle) + warm_tan[None, :] * (0.65 * mottle)
+    col *= (1.0 + 0.14 * tendon_ridge[:, None] - 0.26 * gutter_shade[:, None])
+    col = col * (1.0 - 0.34 * knuckle_blush[:, None]) + ruddy_flush[None, :] * (0.34 * knuckle_blush[:, None])
+    vein_w = 0.62 * np.clip(vein_field, 0.0, 1.0)[:, None]
     col = col * (1.0 - vein_w) + vein_col[None, :] * vein_w
-    # Darken inside knuckle creases & fine dorsal hair
-    crease_w = 0.52 * crease_val[:, None]
+    crease_w = 0.58 * crease_val[:, None]
     col = col * (1.0 - crease_w) + crease_col[None, :] * crease_w
-    col *= (1.0 - 0.14 * n_hair[:, None] - 0.06 * (1.0 - n_pores[:, None]))
-    col = col * (1.0 - 0.10 * palm_side[:, None]) + np.array([0.62, 0.40, 0.35], dtype=np.float32)[None, :] * (0.10 * palm_side[:, None])
+    col *= (1.0 - 0.16 * n_hair[:, None] - 0.10 * n_freckle[:, None] - 0.06 * (1.0 - n_pores[:, None]))
+    col = col * (1.0 - 0.08 * palm_side[:, None]) + np.array([0.56, 0.36, 0.31], dtype=np.float32)[None, :] * (0.08 * palm_side[:, None])
 
-    # Strong anatomical bump height so raking light sculpts tendons, veins, knuckle folds, and skin grain
     bump = (
         0.48
-        + 0.26 * tendon_ridge
-        - 0.16 * gutter_shade
-        + 0.34 * vein_field
-        - 0.34 * crease_val
-        + 0.12 * (n_pores - 0.5)
-        + 0.07 * (n_micro - 0.5)
-        - 0.05 * n_hair
+        + 0.30 * tendon_ridge
+        - 0.20 * gutter_shade
+        + 0.40 * vein_field
+        - 0.40 * crease_val
+        - 0.16 * crepe
+        + 0.14 * (n_pores - 0.5)
+        + 0.08 * (n_micro - 0.5)
+        - 0.06 * n_hair
     )
 
-    rough = np.clip(0.39 - 0.08 * tendon_ridge - 0.07 * knuckle_blush + 0.10 * crease_val + 0.08 * (1.0 - n_pores), 0.26, 0.56)
+    # Strictly matte dry mature skin roughness (0.68..0.90) -> ZERO glossy plastic/oil reflection
+    rough = np.clip(0.74 - 0.06 * tendon_ridge + 0.08 * crease_val + 0.08 * (1.0 - n_pores) + 0.06 * crepe, 0.66, 0.92)
 
     alb_img = np.zeros((size, size, 3), dtype=np.float32)
     bmp_img = np.full((size, size, 3), 0.48, dtype=np.float32)
@@ -363,13 +365,16 @@ def create_bare_skin_material(
     bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
 
     if "Subsurface Weight" in bsdf.inputs:
-        bsdf.inputs["Subsurface Weight"].default_value = 0.08
+        bsdf.inputs["Subsurface Weight"].default_value = 0.06
     if "Subsurface Scale" in bsdf.inputs:
-        bsdf.inputs["Subsurface Scale"].default_value = 0.0025
+        bsdf.inputs["Subsurface Scale"].default_value = 0.0020
     if "Subsurface Radius" in bsdf.inputs:
         bsdf.inputs["Subsurface Radius"].default_value = (1.0, 0.28, 0.16)
     if "Specular IOR Level" in bsdf.inputs:
-        bsdf.inputs["Specular IOR Level"].default_value = 0.45
+        bsdf.inputs["Specular IOR Level"].default_value = 0.10
+    if "Sheen Weight" in bsdf.inputs:
+        bsdf.inputs["Sheen Weight"].default_value = 0.10
+        bsdf.inputs["Sheen Roughness"].default_value = 0.85
 
     tex_coord = nt.nodes.new("ShaderNodeTexCoord")
 
@@ -408,8 +413,8 @@ def create_bare_skin_material(
         mix_ao.inputs["Factor"].default_value = 0.92
 
         bump = nt.nodes.new("ShaderNodeBump")
-        bump.inputs["Strength"].default_value = 0.82
-        bump.inputs["Distance"].default_value = 0.0030
+        bump.inputs["Strength"].default_value = 0.95
+        bump.inputs["Distance"].default_value = 0.0036
 
         nt.links.new(tex_coord.outputs["UV"], tex_alb.inputs["Vector"])
         nt.links.new(tex_coord.outputs["UV"], tex_bmp.inputs["Vector"])
@@ -437,16 +442,15 @@ def create_fingernail_material(name: str = "RealFingernail") -> bpy.types.Materi
     nt.nodes.clear()
     out = nt.nodes.new("ShaderNodeOutputMaterial")
     bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
-    bsdf.inputs["Base Color"].default_value = (0.78, 0.57, 0.50, 1.0)
-    bsdf.inputs["Roughness"].default_value = 0.22
+    bsdf.inputs["Base Color"].default_value = (0.62, 0.46, 0.41, 1.0)
+    bsdf.inputs["Roughness"].default_value = 0.48
     if "Specular IOR Level" in bsdf.inputs:
-        bsdf.inputs["Specular IOR Level"].default_value = 0.48
+        bsdf.inputs["Specular IOR Level"].default_value = 0.16
     if "Coat Weight" in bsdf.inputs:
-        bsdf.inputs["Coat Weight"].default_value = 0.35
-        bsdf.inputs["Coat Roughness"].default_value = 0.12
+        bsdf.inputs["Coat Weight"].default_value = 0.0
     if "Subsurface Weight" in bsdf.inputs:
-        bsdf.inputs["Subsurface Weight"].default_value = 0.22
-        bsdf.inputs["Subsurface Scale"].default_value = 0.005
+        bsdf.inputs["Subsurface Weight"].default_value = 0.12
+        bsdf.inputs["Subsurface Scale"].default_value = 0.003
     _wrap_with_horizontal_wrist_fade(nt, bsdf.outputs["BSDF"], out)
     return mat
 

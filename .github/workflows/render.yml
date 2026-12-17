@@ -20,10 +20,10 @@ on:
         required: false
         default: "PIANO HAND STUDIO"
       hand_style:
-        description: "Hand appearance"
+        description: "Hand appearance (none = self-playing piano only)"
         type: choice
-        options: ["bare", "gloved"]
-        default: "bare"
+        options: ["none", "bare", "gloved"]
+        default: "none"
       impact_light:
         description: "Falling-note color & interactive light cast onto hands/keys"
         type: choice
@@ -47,7 +47,7 @@ on:
         description: "Render engine & sample count"
         type: choice
         options: ["cycles_5", "cycles_8", "eevee_12"]
-        default: "cycles_5"
+        default: "cycles_8"
 
 jobs:
   prepare:
@@ -165,16 +165,18 @@ jobs:
       - name: Render frame slice ${{ matrix.chunk }} / 20
         run: |
           mkdir -p .tools/blender_user output/frames
-          HAND_BLEND="assets/piano_hands.blend"
+          HAND_BLEND="none"
           if [ "${{ inputs.hand_style }}" = "bare" ] && [ -f "assets/piano_hands_bare.blend" ]; then
             HAND_BLEND="assets/piano_hands_bare.blend"
+          elif [ "${{ inputs.hand_style }}" = "gloved" ] && [ -f "assets/piano_hands.blend" ]; then
+            HAND_BLEND="assets/piano_hands.blend"
           fi
           TOTAL=${{ needs.prepare.outputs.n_frames }}
           CHUNKS=20
           CHUNK=${{ matrix.chunk }}
           START=$(( TOTAL * CHUNK / CHUNKS ))
           END=$(( TOTAL * (CHUNK + 1) / CHUNKS - 1 ))
-          echo "Rendering frames $START .. $END of $TOTAL (${{ needs.prepare.outputs.engine }}, ${{ needs.prepare.outputs.samples }} samples, $HAND_BLEND, impact=${{ inputs.impact_light }})"
+          echo "Rendering frames $START .. $END of $TOTAL (${{ needs.prepare.outputs.engine }}, ${{ needs.prepare.outputs.samples }} samples, hand_blend=$HAND_BLEND, impact=${{ inputs.impact_light }})"
           if [ "$START" -le "$END" ]; then
             xvfb-run -a env BLENDER_USER_RESOURCES="$PWD/.tools/blender_user" .tools/blender/blender -b --python scripts/build_blender_scene.py -- \
               --hand-blend "$HAND_BLEND" \
@@ -224,14 +226,18 @@ jobs:
           merge-multiple: true
       - name: Render Three.js magical falling-note VFX
         run: |
+          NO_HANDS_FLAG=""
+          if [ "${{ inputs.hand_style }}" = "none" ]; then NO_HANDS_FLAG="--no-hands"; fi
           node threejs_vfx/render_vfx.mjs \
             --plan output/performance_plan.json \
             --out-dir output/vfx \
             --res-x "${{ needs.prepare.outputs.res_x }}" \
             --res-y "${{ needs.prepare.outputs.res_y }}" \
-            --color "${{ needs.prepare.outputs.vfx_color }}"
+            --color "${{ needs.prepare.outputs.vfx_color }}" $NO_HANDS_FLAG
       - name: Composite Blender + Three.js VFX & audio into MP4
         run: |
+          NO_HANDS_FLAG=""
+          if [ "${{ inputs.hand_style }}" = "none" ]; then NO_HANDS_FLAG="--no-hands"; fi
           python scripts/render_visualizer.py \
             --plan output/performance_plan.json \
             --blender-dir output/frames \
@@ -242,7 +248,7 @@ jobs:
             --subtitle "${{ inputs.subtitle }}" \
             --watermark "${{ inputs.watermark }}" \
             --res-x "${{ needs.prepare.outputs.res_x }}" \
-            --res-y "${{ needs.prepare.outputs.res_y }}"
+            --res-y "${{ needs.prepare.outputs.res_y }}" $NO_HANDS_FLAG
       - uses: actions/upload-artifact@v4
         with:
           name: final-video
