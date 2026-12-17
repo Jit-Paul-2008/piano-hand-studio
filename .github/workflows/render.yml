@@ -57,14 +57,14 @@ jobs:
             python scripts/synth_piano.py "${{ inputs.midi_file }}" output/audio.wav
           fi
           PYTHONPATH=. python - << 'EOF'
-          import json
+          import json, os
           from pathlib import Path
           from scripts.midi_fingering import parse_midi_with_hands, plan_hand_trajectories
           events, dur = parse_midi_with_hands(Path("${{ inputs.midi_file }}"))
           plan = plan_hand_trajectories(events, dur, fps=int("${{ inputs.fps }}"))
           Path("output/performance_plan.json").write_text(json.dumps(plan))
           print(f"Planned {len(events)} notes, {plan['n_frames']} frames @ {plan['fps']}fps")
-          with open("${{ env.GITHUB_OUTPUT }}", "a") as fh:
+          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
               fh.write(f"n_frames={plan['n_frames']}\n")
           EOF
       - uses: actions/upload-artifact@v4
