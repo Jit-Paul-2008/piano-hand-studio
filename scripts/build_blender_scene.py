@@ -378,30 +378,34 @@ def setup_hand_ik_rig() -> dict:
             bpy.context.scene.collection.objects.link(t_empty)
             targets["tips"][side][fi] = t_empty
 
-            # Strict anatomical curl limits so fingers never splay sideways or hyperextend
+            # Anatomical curl limits: never hyperextend backward or balloon via ik_stretch
             if fi > 1:
-                for seg in (1, 2):
-                    fb = pb[f"finger{fi}-{seg}.{side}"]
-                    fb.lock_ik_y = True
-                    fb.use_ik_limit_x = True
-                    fb.ik_min_x = math.radians(-12)
-                    fb.ik_max_x = math.radians(68)
+                fb1 = pb[f"finger{fi}-1.{side}"]
+                fb1.lock_ik_y = True
+                fb1.use_ik_limit_x = True
+                fb1.ik_min_x = math.radians(-12)
+                fb1.ik_max_x = math.radians(74)
+                fb1.use_ik_limit_z = True
+                spread = 18 if fi == 5 else (15 if fi == 2 else 12)
+                fb1.ik_min_z = math.radians(-spread)
+                fb1.ik_max_z = math.radians(spread)
+                fb1.ik_stretch = 0.02
+
                 fb2 = pb[f"finger{fi}-2.{side}"]
+                fb2.lock_ik_y = True
                 fb2.lock_ik_z = True
+                fb2.use_ik_limit_x = True
+                fb2.ik_min_x = math.radians(-8)
+                fb2.ik_max_x = math.radians(76)
+
                 fb3 = pb[f"finger{fi}-3.{side}"]
                 fb3.lock_ik_y = True
                 fb3.lock_ik_z = True
                 fb3.use_ik_limit_x = True
-                fb3.ik_min_x = math.radians(-55)
-                fb3.ik_max_x = math.radians(12)
-                fb1 = pb[f"finger{fi}-1.{side}"]
-                fb1.use_ik_limit_z = True
-                spread = 6 if fi == 5 else 9
-                fb1.ik_min_z = math.radians(-spread)
-                fb1.ik_max_z = math.radians(spread)
-                fb1.ik_stretch = 0.0
+                fb3.ik_min_x = math.radians(-64)
+                fb3.ik_max_x = math.radians(20)
             else:
-                pb[f"finger1-1.{side}"].ik_stretch = 0.0
+                pb[f"finger1-1.{side}"].ik_stretch = 0.03
 
             c_tip = tip_bone.constraints.new("IK")
             c_tip.target = t_empty

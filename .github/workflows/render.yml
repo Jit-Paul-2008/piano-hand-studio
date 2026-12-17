@@ -50,7 +50,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq fluidsynth fluid-soundfont-gm
-          pip install -q mido numpy scipy pillow
+          pip install -q mido numpy scipy pillow onnxruntime
       - name: Synthesize grand piano audio & MIDI hand plan
         id: plan
         run: |
@@ -60,6 +60,7 @@ jobs:
           else
             python scripts/synth_piano.py "${{ inputs.midi_file }}" output/audio.wav
           fi
+          python scripts/polish_audio.py output/audio.wav
           PYTHONPATH=. python - << 'EOF'
           import json, os
           from pathlib import Path

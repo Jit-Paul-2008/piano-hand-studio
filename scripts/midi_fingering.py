@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MIDI parser, 88-key piano geometry, biomechanical fingering & guaranteed-hit IK trajectory planner."""
+"""MIDI parser, ONNX Transformer human fingering predictor, and PianoVAM-calibrated biomechanical IK planner."""
 
 from dataclasses import dataclass
 from itertools import combinations
@@ -27,6 +27,9 @@ BLACK_OFFSET_RATIO = {
     10: 0.76,  # A#
 }
 
+# Lumikey ONNX model black-key indices relative to A0=21: A#, C#, D#, F#, G#
+LUMIKEY_BLACK_OFFSETS = {1, 4, 6, 9, 11}
+
 
 @dataclass
 class KeyGeom:
@@ -53,7 +56,7 @@ def build_key_geometries() -> dict[int, KeyGeom]:
             pitch=p,
             is_black=False,
             x=kx,
-            y_hit=0.044,
+            y_hit=0.046,
             z_top=0.0,
             z_pressed=-0.0085,
         )
@@ -159,20 +162,177 @@ def parse_midi_with_hands(mid_path: Path) -> tuple[list[NoteEvent], float]:
     return events, max(max_end + 1.4, 30.0)
 
 
-# Exact measured deeply-arched rest offsets from build_hand_asset.py (wrist at Y=-0.035, Z=0.078)
 REST_FINGER_DX = {
-    "L": {1: 0.072, 2: 0.034, 3: -0.009, 4: -0.041, 5: -0.058},
-    "R": {1: -0.072, 2: -0.034, 3: 0.009, 4: 0.041, 5: 0.058},
+    "L": {1: 0.0762, 2: 0.0342, 3: -0.0089, 4: -0.0408, 5: -0.0583},
+    "R": {1: -0.0762, 2: -0.0342, 3: 0.0089, 4: 0.0408, 5: 0.0583},
 }
-REST_FINGER_DY = {1: 0.044, 2: 0.096, 3: 0.101, 4: 0.094, 5: 0.081}
-REST_FINGER_DZ = {1: -0.074, 2: -0.068, 3: -0.074, 4: -0.068, 5: -0.054}
+REST_FINGER_DY = {1: 0.0441, 2: 0.0962, 3: 0.1011, 4: 0.0939, 5: 0.0910}
+REST_FINGER_DZ = {1: -0.0843, 2: -0.0706, 3: -0.0786, 4: -0.0696, 5: -0.0570}
+# Natural asymmetrical Pianist idle lift from PianoVAM (middle slightly higher arch than pinky/index)
+IDLE_ARCH_Z = {1: 0.005, 2: 0.008, 3: 0.011, 4: 0.008, 5: 0.005}
+
+# Anatomical maximum horizontal span (meters) between pairs of fingers (f_lo < f_hi)
+MAX_FINGER_PAIR_GAP = {
+    (1, 2): 0.112,
+    (1, 3): 0.145,
+    (1, 4): 0.168,
+    (1, 5): 0.195,
+    (2, 3): 0.070,
+    (2, 4): 0.092,
+    (2, 5): 0.122,
+    (3, 4): 0.050,
+    (3, 5): 0.078,
+    (4, 5): 0.046,
+}
 
 
-def assign_fingers_for_hand(hand_events: list[NoteEvent], hand: str) -> None:
-    """Assign natural pianist fingerings (1..5), alternating fingers on repeated notes."""
+def _chord_biomech_penalty(xs: list[float], ordered_fingers: list[int], hand: str) -> float:
+    """Return biomechanical penalty for finger stretch; strongly rejects impossible adjacent stretches like 4+5 on a 5th."""
+    est_wx = sum(xs[m] - REST_FINGER_DX[hand][ordered_fingers[m]] for m in range(len(xs))) / len(xs)
+    reach_err = sum(abs((est_wx + REST_FINGER_DX[hand][ordered_fingers[m]]) - xs[m]) for m in range(len(xs)))
+    penalty = reach_err * 95.0
+    for a in range(len(xs)):
+        for b in range(a + 1, len(xs)):
+            f_lo, f_hi = sorted((ordered_fingers[a], ordered_fingers[b]))
+            gap = abs(xs[b] - xs[a])
+            rest_gap = abs(REST_FINGER_DX[hand][f_lo] - REST_FINGER_DX[hand][f_hi])
+            max_gap = MAX_FINGER_PAIR_GAP.get((f_lo, f_hi), 0.12)
+            if gap > max_gap:
+                penalty += 1000.0 + (gap - max_gap) * 500.0
+            else:
+                stretch = max(0.0, gap - rest_gap) / max(0.02, max_gap - rest_gap)
+                penalty += 4.5 * (stretch ** 2)
+    return penalty
+
+
+def _lumikey_is_black(midi: int) -> float:
+    if midi < 0:
+        return -1.0
+    return 1.0 if ((midi - 21) % 12) in LUMIKEY_BLACK_OFFSETS else 0.0
+
+
+def _build_lumikey_tokens(current_midi: int, finger_last_midi: list[float], finger_last_time: list[float], lookahead: list[dict]) -> np.ndarray:
+    tokens = np.zeros((26, 5), dtype=np.float32)
+    tokens[:, 4] = -1.0
+    ref_norm = (current_midi - 21) / 87.0
+
+    for f in range(5):
+        m = finger_last_midi[f]
+        tokens[f, 0] = ((m - 21) / 87.0 - ref_norm) if m >= 0 else -1.0
+        tokens[f, 1] = 1.0 if finger_last_time[f] == float("inf") else max(0.0, min(finger_last_time[f], 10.0)) / 10.0
+        tokens[f, 2] = _lumikey_is_black(int(m)) if m >= 0 else -1.0
+        tokens[f, 3] = 0.0
+
+    tokens[5, 0] = ((current_midi - 21) % 12) / 11.0
+    tokens[5, 1] = 0.0
+    tokens[5, 2] = _lumikey_is_black(current_midi)
+    tokens[5, 3] = 0.5
+
+    for j in range(20):
+        if j < len(lookahead):
+            ln = lookahead[j]
+            m = ln["midi"]
+            tokens[6 + j, 0] = ((m - 21) / 87.0 - ref_norm) if m >= 0 else -1.0
+            tu = ln["time_until"]
+            tokens[6 + j, 1] = -1.0 if tu < 0 else min(tu / 1000.0, 10.0) / 10.0
+            tokens[6 + j, 2] = _lumikey_is_black(m) if m >= 0 else -1.0
+            tokens[6 + j, 3] = 1.0
+        else:
+            tokens[6 + j, :] = -1.0
+    return tokens
+
+
+def assign_fingers_transformer(hand_events: list[NoteEvent], hand: str, model_dir: Path) -> bool:
+    """Predict natural human fingerings using the pretrained lumikey Transformer ONNX model."""
+    onnx_path = model_dir / f"fingering_{'left' if hand == 'L' else 'right'}.onnx"
+    if not onnx_path.exists() or not hand_events:
+        return False
+    try:
+        import onnxruntime as ort
+    except ImportError:
+        return False
+
+    sess = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
+    inp_name = sess.get_inputs()[0].name
+
+    sorted_ev = sorted(hand_events, key=lambda e: (e.start, e.pitch))
+    finger_last_midi = [-1.0] * 5
+    finger_last_time = [float("inf")] * 5
+
+    # Group simultaneous chord notes to prevent collisions within a single chord
+    i = 0
+    while i < len(sorted_ev):
+        t0 = sorted_ev[i].start
+        j = i + 1
+        while j < len(sorted_ev) and abs(sorted_ev[j].start - t0) <= 0.042:
+            j += 1
+        chord = sorted_ev[i:j]
+
+        if len(chord) == 1:
+            ev = chord[0]
+            lookahead = [
+                {"midi": sorted_ev[k].pitch, "time_until": (sorted_ev[k].start - ev.start) * 1000.0}
+                for k in range(i + 1, min(len(sorted_ev), i + 21))
+            ]
+            tok = _build_lumikey_tokens(ev.pitch, finger_last_midi, finger_last_time, lookahead)
+            logits = sess.run(None, {inp_name: tok[None, :, :]})[0][0]
+            # Avoid thumb on black key if an adjacent white-friendly finger is almost as likely
+            if KEY_GEOMS[ev.pitch].is_black:
+                logits[0] -= 2.0
+            ev.finger = int(np.argmax(logits)) + 1
+
+            fidx = ev.finger - 1
+            finger_last_midi[fidx] = ev.pitch
+            finger_last_time[fidx] = -(ev.end - ev.start)
+            if i + 1 < len(sorted_ev):
+                dt = sorted_ev[i + 1].start - ev.start
+                for f in range(5):
+                    if finger_last_time[f] != float("inf"):
+                        finger_last_time[f] += dt
+        else:
+            # Multi-note chord: score each valid monotonic finger combo using Transformer logits + span feasibility
+            chord_logits = []
+            for idx_c, ev in enumerate(chord):
+                lookahead = [
+                    {"midi": sorted_ev[k].pitch, "time_until": (sorted_ev[k].start - ev.start) * 1000.0}
+                    for k in range(i + idx_c + 1, min(len(sorted_ev), i + idx_c + 21))
+                ]
+                tok = _build_lumikey_tokens(ev.pitch, finger_last_midi, finger_last_time, lookahead)
+                lg = sess.run(None, {inp_name: tok[None, :, :]})[0][0]
+                if KEY_GEOMS[ev.pitch].is_black:
+                    lg[0] -= 1.8
+                chord_logits.append(lg)
+
+            k_clamped = min(len(chord), 5)
+            xs = [KEY_GEOMS[e.pitch].x for e in chord]
+            best_combo = None
+            best_score = -1e9
+            for combo in combinations([1, 2, 3, 4, 5], k_clamped):
+                ordered = list(reversed(combo)) if hand == "L" else list(combo)
+                model_score = sum(float(chord_logits[m][ordered[m] - 1]) for m in range(k_clamped))
+                score = model_score - _chord_biomech_penalty(xs, ordered, hand)
+                if score > best_score:
+                    best_score = score
+                    best_combo = ordered
+
+            for idx_c, ev in enumerate(chord):
+                ev.finger = best_combo[min(idx_c, len(best_combo) - 1)]
+                fidx = ev.finger - 1
+                finger_last_midi[fidx] = ev.pitch
+                finger_last_time[fidx] = -(ev.end - ev.start)
+            if j < len(sorted_ev):
+                dt = sorted_ev[j].start - t0
+                for f in range(5):
+                    if finger_last_time[f] != float("inf"):
+                        finger_last_time[f] += dt
+        i = j
+    return True
+
+
+def assign_fingers_heuristic(hand_events: list[NoteEvent], hand: str) -> None:
+    """Fallback heuristic fingering if ONNX models are unavailable."""
     if not hand_events:
         return
-
     groups: list[list[NoteEvent]] = []
     for ev in hand_events:
         if groups and abs(ev.start - groups[-1][0].start) <= 0.042:
@@ -180,8 +340,7 @@ def assign_fingers_for_hand(hand_events: list[NoteEvent], hand: str) -> None:
         else:
             groups.append([ev])
 
-    default_x = -0.22 if hand == "L" else 0.16
-    prev_wrist_x = default_x
+    prev_wrist_x = -0.22 if hand == "L" else 0.16
     prev_finger = 3
     prev_pitch = hand_events[0].pitch
 
@@ -189,60 +348,33 @@ def assign_fingers_for_hand(hand_events: list[NoteEvent], hand: str) -> None:
         grp.sort(key=lambda e: e.pitch)
         xs = [KEY_GEOMS[e.pitch].x for e in grp]
         k = len(grp)
-
         if k == 1:
             e = grp[0]
-            kx = xs[0]
-            is_blk = KEY_GEOMS[e.pitch].is_black
-            best_f = 3
-            best_cost = 1e9
+            best_f, best_cost = 3, 1e9
             for f in range(1, 6):
-                cand_wx = kx - REST_FINGER_DX[hand][f]
-                cost = abs(cand_wx - prev_wrist_x)
-                # Real piano technique: avoid thumb/pinky on black keys in single-note lines
-                if is_blk and f in (1, 5):
+                cost = abs((xs[0] - REST_FINGER_DX[hand][f]) - prev_wrist_x)
+                if KEY_GEOMS[e.pitch].is_black and f in (1, 5):
                     cost += 0.045
-                if f == 5:
-                    cost += 0.014
-                # Strongly alternate fingers on repeated pitches so wrist stays steady & fingers walk cleanly
                 if e.pitch == prev_pitch and f == prev_finger:
                     cost += 0.055
-                elif e.pitch > prev_pitch and ((hand == "R" and f <= prev_finger) or (hand == "L" and f >= prev_finger)):
-                    if abs(e.pitch - prev_pitch) <= 4:
-                        cost += 0.016
-                elif e.pitch < prev_pitch and ((hand == "R" and f >= prev_finger) or (hand == "L" and f <= prev_finger)):
-                    if abs(e.pitch - prev_pitch) <= 4:
-                        cost += 0.016
-
                 if cost < best_cost:
-                    best_cost = cost
-                    best_f = f
+                    best_cost, best_f = cost, f
             e.finger = best_f
-            prev_wrist_x = kx - REST_FINGER_DX[hand][best_f]
-            prev_finger = best_f
-            prev_pitch = e.pitch
+            prev_wrist_x = xs[0] - REST_FINGER_DX[hand][best_f]
+            prev_finger, prev_pitch = best_f, e.pitch
         else:
             k_clamped = min(k, 5)
-            best_combo = None
-            best_err = 1e9
+            best_combo, best_err = None, 1e9
             for combo in combinations([1, 2, 3, 4, 5], k_clamped):
                 ordered = list(reversed(combo)) if hand == "L" else list(combo)
                 est_wx = sum(xs[i] - REST_FINGER_DX[hand][ordered[i]] for i in range(k_clamped)) / k_clamped
-                err = sum(abs((est_wx + REST_FINGER_DX[hand][ordered[i]]) - xs[i]) for i in range(k_clamped))
-                # Penalize putting thumb on a black key in chords when fingers 2-5 can play it
-                for i in range(k_clamped):
-                    if ordered[i] == 1 and KEY_GEOMS[grp[i].pitch].is_black:
-                        err += 0.045
-                err += 0.22 * abs(est_wx - prev_wrist_x)
+                err = _chord_biomech_penalty(xs, ordered, hand) + 0.22 * abs(est_wx - prev_wrist_x)
                 if err < best_err:
-                    best_err = err
-                    best_combo = ordered
-
+                    best_err, best_combo = err, ordered
             for i, e in enumerate(grp):
                 e.finger = best_combo[min(i, len(best_combo) - 1)]
             prev_wrist_x = sum(xs[i] - REST_FINGER_DX[hand][e.finger] for i, e in enumerate(grp[:k_clamped])) / k_clamped
-            prev_finger = grp[-1].finger
-            prev_pitch = grp[-1].pitch
+            prev_finger, prev_pitch = grp[-1].finger, grp[-1].pitch
 
 
 def smootherstep(t: float) -> float:
@@ -254,10 +386,19 @@ def plan_hand_trajectories(
     events: list[NoteEvent],
     total_duration: float,
     fps: int = 30,
+    model_dir: Path | None = None,
 ) -> dict:
-    """Compute fluid wrist trajectories guaranteed to keep active keys within reach + exact finger hits."""
+    """Compute Transformer-fingered, PianoVAM-calibrated biomechanical trajectories."""
+    if model_dir is None:
+        model_dir = Path(__file__).resolve().parent.parent / "assets" / "models"
+
     for hand in ("L", "R"):
-        assign_fingers_for_hand([e for e in events if e.hand == hand], hand)
+        hev = [e for e in events if e.hand == hand]
+        used_onnx = assign_fingers_transformer(hev, hand, model_dir)
+        if not used_onnx:
+            assign_fingers_heuristic(hev, hand)
+        else:
+            print(f"Predicted {hand} hand fingerings with Transformer ONNX ({len(hev)} notes)")
 
     n_frames = int(math.ceil(total_duration * fps)) + 1
 
@@ -278,9 +419,10 @@ def plan_hand_trajectories(
                 key_press[ev.pitch][f] = v
 
     hands_data: dict[str, dict] = {}
+    tips_state: dict[str, dict[int, list[list[float]]]] = {}
+
     for hand, default_wx in [("L", -0.24), ("R", 0.17)]:
         hev = [e for e in events if e.hand == hand]
-        # Group simultaneous notes
         groups: list[list[NoteEvent]] = []
         for ev in hev:
             if groups and abs(ev.start - groups[-1][0].start) <= 0.045:
@@ -288,13 +430,11 @@ def plan_hand_trajectories(
             else:
                 groups.append([ev])
 
-        # Build keyframes per group (arrival 40ms before strike so wrist doesn't lag behind melody!)
         anchors: list[tuple[float, float, float, float, float, float]] = [(0.0, default_wx, -0.036, 0.080, 0.0, 0.0)]
         for idx_g, grp in enumerate(groups):
             t_hit = sum(e.start for e in grp) / len(grp)
             t_end = max(e.end for e in grp)
             wx = sum(KEY_GEOMS[e.pitch].x - REST_FINGER_DX[hand][e.finger] for e in grp) / len(grp)
-            # Keep wrist near key front edge (-0.056 .. -0.014) so thumb sits over keys & fingers stay curved
             wy_targets = []
             for e in grp:
                 kg = KEY_GEOMS[e.pitch]
@@ -306,8 +446,9 @@ def plan_hand_trajectories(
 
             avg_f = sum(e.finger for e in grp) / len(grp)
             sgn = -1.0 if hand == "L" else 1.0
-            roll_rad = sgn * ((avg_f - 3.0) / 2.0) * math.radians(5.0)
-            pitch_rad = math.radians(-3.0) if any(KEY_GEOMS[e.pitch].is_black for e in grp) else 0.0
+            # Natural forearm pronation/supination roll toward active side
+            roll_rad = sgn * ((avg_f - 3.0) / 2.0) * math.radians(6.8)
+            pitch_rad = math.radians(-3.5) if any(KEY_GEOMS[e.pitch].is_black for e in grp) else 0.0
 
             if idx_g > 0 and (t_hit - anchors[-1][0]) > 0.24:
                 prev_a = anchors[-1]
@@ -320,7 +461,6 @@ def plan_hand_trajectories(
         last_a = anchors[-1]
         anchors.append((total_duration, last_a[1], -0.036, 0.080, 0.0, 0.0))
 
-        # Piecewise quintic interpolation + hard reach clamping on every active frame!
         wrist_traj = []
         wrist_rot = []
         for f in range(n_frames):
@@ -337,20 +477,18 @@ def plan_hand_trajectories(
             roll_f = a0[4] + u * (a1[4] - a0[4])
             pitch_f = a0[5] + u * (a1[5] - a0[5])
 
-            # Hard reach guarantee: clamp wrist X/Y so all currently pressed notes stay within +/-1.5cm of natural reach
+            # Subtle organic breathing / phrase sway
+            wz_f += 0.0012 * math.sin(t * 2.1 + (0.0 if hand == "L" else 0.9))
+
             active_now = [e for e in hev if (e.start - 0.03) <= t <= e.end]
             if active_now:
                 req_xs = [KEY_GEOMS[e.pitch].x - REST_FINGER_DX[hand][e.finger] for e in active_now]
                 lo_x, hi_x = max(x - 0.014 for x in req_xs), min(x + 0.014 for x in req_xs)
-                if lo_x <= hi_x:
-                    wx_f = max(lo_x, min(hi_x, wx_f))
-                else:
-                    wx_f = sum(req_xs) / len(req_xs)
+                wx_f = max(lo_x, min(hi_x, wx_f)) if lo_x <= hi_x else (sum(req_xs) / len(req_xs))
 
             wrist_traj.append([round(wx_f, 5), round(wy_f, 5), round(wz_f, 5)])
             wrist_rot.append([round(roll_f, 4), round(pitch_f, 4)])
 
-        # Pass 1: Disjoint per-finger note windows (fixes missed repeated strikes!)
         tips_raw: dict[int, list[tuple[float, float, float, float]]] = {fi: [] for fi in range(1, 6)}
         for fi in range(1, 6):
             fevs = [e for e in hev if e.finger == fi]
@@ -358,7 +496,7 @@ def plan_hand_trajectories(
             for i, e in enumerate(fevs):
                 prev_end = fevs[i - 1].end if i > 0 else -10.0
                 next_start = fevs[i + 1].start if i + 1 < len(fevs) else 1e9
-                t_win_start = max(prev_end + 0.005, e.start - 0.13)
+                t_win_start = max(prev_end + 0.005, e.start - 0.14)
                 if e.start - prev_end < 0.22 and i > 0:
                     t_win_start = 0.5 * (prev_end + e.start)
                 t_win_end = min(e.end + 0.12, 0.5 * (e.end + next_start) if next_start - e.end < 0.22 else e.end + 0.12)
@@ -369,7 +507,7 @@ def plan_hand_trajectories(
                 wx_f, wy_f, wz_f = wrist_traj[f]
                 tx = wx_f + REST_FINGER_DX[hand][fi]
                 ty = max(0.014 if fi == 1 else 0.040, wy_f + REST_FINGER_DY[fi])
-                tz = max(0.014, wz_f + REST_FINGER_DZ[fi] + 0.006)
+                tz = max(0.014, wz_f + REST_FINGER_DZ[fi] + IDLE_ARCH_Z[fi])
                 press_depth = 0.0
 
                 matched = None
@@ -381,12 +519,11 @@ def plan_hand_trajectories(
                 if matched is not None:
                     ws, we, ev = matched
                     kg = KEY_GEOMS[ev.pitch]
-                    hover_z = kg.z_top + 0.014
+                    hover_z = kg.z_top + 0.015
                     press_z = kg.z_pressed + 0.0015
                     ty_hit = kg.y_hit if kg.is_black else (max(0.018, wy_f + REST_FINGER_DY[1]) if fi == 1 else max(0.048, wy_f + REST_FINGER_DY[fi] * 0.94))
 
                     if t < ev.start:
-                        # Aim horizontally first, then strike cleanly vertically downward!
                         prep_dur = max(0.025, ev.start - ws)
                         u = smootherstep((t - ws) / prep_dur)
                         tx = tx + u * (kg.x - tx)
@@ -397,7 +534,6 @@ def plan_hand_trajectories(
                             tz = hover_z + su * (press_z - hover_z)
                             press_depth = su
                         else:
-                            # Distinct lift peak during repeated-note rebound or approach
                             tz = hover_z + 0.008 * math.sin(u * math.pi)
                     elif t <= ev.end:
                         tx = kg.x
@@ -414,7 +550,7 @@ def plan_hand_trajectories(
 
                 tips_raw[fi].append((tx, ty, tz, press_depth))
 
-        # Pass 2: Gentle sympathetic neighbor motion for relaxed curved idle fingers
+        tips_state[hand] = tips_raw
         tips_traj: dict[str, list[list[float]]] = {str(fi): [] for fi in range(1, 6)}
         for fi in range(1, 6):
             for f in range(n_frames):
@@ -424,13 +560,33 @@ def plan_hand_trajectories(
                     for adj in (fi - 1, fi + 1):
                         if 1 <= adj <= 5:
                             neighbor_dip = max(neighbor_dip, tips_raw[adj][f][3])
-                    tz -= 0.004 * neighbor_dip
-                    ty -= 0.002 * neighbor_dip
+                    tz -= 0.0045 * neighbor_dip
+                    ty -= 0.0020 * neighbor_dip
                 tips_traj[str(fi)].append([round(tx, 5), round(ty, 5), round(tz, 5)])
 
         hands_data[hand] = {"wrist": wrist_traj, "wrist_roll": wrist_rot, "tips": tips_traj}
 
-    # Verify 100% physical target alignment at every note midpoint
+    # Inter-hand thumb collision guard: keep idle thumbs separated when hands approach C4
+    for f in range(n_frames):
+        lt = hands_data["L"]["tips"]["1"][f]
+        rt = hands_data["R"]["tips"]["1"][f]
+        overlap = lt[0] - (rt[0] - 0.030)
+        if overlap > 0:
+            l_pd = tips_state["L"][1][f][3]
+            r_pd = tips_state["R"][1][f][3]
+            if l_pd < 0.2 and r_pd < 0.2:
+                lt[0] = round(lt[0] - overlap * 0.55, 5)
+                rt[0] = round(rt[0] + overlap * 0.55, 5)
+                lt[2] = round(lt[2] + 0.005, 5)
+                rt[2] = round(rt[2] + 0.005, 5)
+            elif l_pd < 0.2:
+                lt[0] = round(lt[0] - overlap, 5)
+                lt[2] = round(lt[2] + 0.007, 5)
+            elif r_pd < 0.2:
+                rt[0] = round(rt[0] + overlap, 5)
+                rt[2] = round(rt[2] + 0.007, 5)
+
+    # Verify 100% key-center hit accuracy across all notes
     max_err_mm = 0.0
     for ev in events:
         f_mid = min(n_frames - 1, int(round(0.5 * (ev.start + ev.end) * fps)))

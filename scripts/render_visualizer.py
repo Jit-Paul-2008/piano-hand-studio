@@ -168,6 +168,13 @@ def render_and_composite(
         feather_y[cut0:cut1, 0, 0] = np.linspace(1.0, 0.0, cut1 - cut0, dtype=np.float32) ** 1.6
     feather_y[cut1:, 0, 0] = 0.0
 
+    # Subtle real-camera vignette & film grain LUT for natural dark-room realism
+    yy, xx = np.mgrid[0:res_y, 0:res_x].astype(np.float32)
+    nx = (xx / res_x - 0.5) * 2.0
+    ny = (yy / res_y - 0.5) * 2.0
+    vignette = np.clip(1.0 - 0.16 * (nx * nx + ny * ny), 0.72, 1.0)[:, :, None]
+    grain_rng = np.random.default_rng(1337)
+
     frame_iter = preview_frames if preview_frames is not None else range(n_frames)
     for f in frame_iter:
         t = f / fps
@@ -186,9 +193,12 @@ def render_and_composite(
                 vfx_img = vfx_img.resize((res_x, res_y), Image.Resampling.LANCZOS)
             base_arr = np.asarray(base.convert("RGB"), dtype=np.float32) / 255.0
             vfx_arr = (np.asarray(vfx_img, dtype=np.float32) / 255.0) * feather_y
-            # Screen blend preserves pure dark room & adds luminous Three.js nebula without clipping highlights
-            blended = 1.0 - (1.0 - base_arr) * (1.0 - vfx_arr)
-            comp = Image.fromarray(np.clip(blended * 255.0, 0, 255).astype(np.uint8), mode="RGB").convert("RGBA")
+            blended = (1.0 - (1.0 - base_arr) * (1.0 - vfx_arr)) * vignette
+            grain = grain_rng.normal(0.0, 0.008, (res_y, res_x, 1)).astype(np.float32)
+            # Only apply subtle film grain where lit (>0.01) so pitch-black regions remain deep black
+            lit_mask = np.clip(np.max(blended, axis=2, keepdims=True) * 6.0, 0.0, 1.0)
+            blended = np.clip(blended + grain * lit_mask, 0.0, 1.0)
+            comp = Image.fromarray((blended * 255.0).astype(np.uint8), mode="RGB").convert("RGBA")
             comp = Image.alpha_composite(comp, wm_layer)
         else:
             # Fallback PIL renderer if no Three.js VFX directory supplied
