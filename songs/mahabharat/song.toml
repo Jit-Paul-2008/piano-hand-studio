@@ -1,0 +1,7 @@
+title = "Mahabharat Theme (30 s test)"
+composer = ""
+arrangement = "Own MIDI (scripts/create_mahabharat_midi.py)"
+midi = "song.mid"
+preset = "preview"   # switch to "final" once the preview looks right
+lead_in = 2.0
+tail = 2.5
