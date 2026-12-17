@@ -35,8 +35,13 @@ Kaggle GPU) come later.
       edge, flares, bloom, AgX. Keyframes are written in bulk (fcurve foreach_set).
 - [x] audio (`studio/audio.py`): Salamander SF2 via tinysoundfont, pedal and velocity, light reverb, -1 dBFS.
 - [x] workflow `.github/workflows/studio.yml`: prepare → hands (MPFB asset, cached) → render matrix → compose → Release.
-- [ ] CI test run, then measure seconds per frame on the runners and set `chunk_frames`.
-- [ ] Bare forearms: CI builds `assets/piano_hands_bare.blend` (`--no-sleeves`); check that the elbow fade hides the cut.
+- [x] CI test run 50081673597 (branch v2-pipeline): preview 20 s 720p, 10 jobs x 60 frames, ~8 s/frame on the runners,
+      ~19 min wall clock, Release `mahabharat-preview-run1`. Estimate for final (1080p, 32 spp, motion blur): ~30-45 s/frame,
+      i.e. ~3000+ runner-minutes per 3-minute song -> needs a PUBLIC repo (private quota is 2000 min/month).
+- [x] Bare forearms (`assets/piano_hands_bare.blend`, built in CI, cached): arms leave the frame cleanly.
+- [ ] Hands look slightly small/child-like: scale the asset ~1.12 (re-export hand_rig.json) and test.
+- [ ] Fingers fan out too much on some chords: lower spread weight / prefer flex in the solver.
+- [ ] Merge v2-pipeline into main so "Run workflow" appears in the Actions tab (user's call).
 - [ ] Look polish: more saturated notes, smoke wisps at the impact point, softer key light, skin SSS check.
 - [ ] Realism phase 2: small finger/wrist noise, finger lift between notes, hand idle motion; phase 3: AI pass on Kaggle.
 
