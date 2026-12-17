@@ -159,7 +159,7 @@ def parse_midi_with_hands(mid_path: Path) -> tuple[list[NoteEvent], float]:
                     max_end = max(max_end, end_t)
 
     events.sort(key=lambda e: (e.start, e.pitch))
-    return events, max(max_end + 1.4, 30.0)
+    return events, max_end + 1.4
 
 
 REST_FINGER_DX = {

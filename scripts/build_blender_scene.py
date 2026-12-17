@@ -54,8 +54,8 @@ IMPACT_PALETTES = {
 }
 
 
-def make_key_material(name: str, is_black: bool, impact_rgb: tuple[float, float, float] = (0.58, 0.28, 1.00)) -> bpy.types.Material:
-    """Real-world textured ivory or carved ebony key shader with key-gap AO and localized strike emission."""
+def make_key_material(name: str, is_black: bool, impact_rgb: tuple[float, float, float] = (0.58, 0.28, 1.00), pitch: int = 60) -> bpy.types.Material:
+    """Photoreal mineral-ivory or carved obsidian-ebony key shader with deep gap AO and shoulder edge speculars."""
     mat = bpy.data.materials.new(name)
     mat.use_nodes = True
     nt = mat.node_tree
@@ -74,36 +74,55 @@ def make_key_material(name: str, is_black: bool, impact_rgb: tuple[float, float,
     tex_rgh = _add_pbr_tex(nt, TEXTURE_DIR / f"{prefix}_roughness.png", mapping, "Non-Color")
     tex_bmp = _add_pbr_tex(nt, TEXTURE_DIR / f"{prefix}_bump.png", mapping, "Non-Color")
 
+    # Subtle per-key tonal jitter + AO gap shadow between adjacent keys
+    key_var = 0.96 + 0.06 * (((pitch * 37) % 13) / 12.0)
     mix_tint = nt.nodes.new("ShaderNodeMix")
     mix_tint.data_type = "RGBA"
     mix_tint.blend_type = "MULTIPLY"
     mix_tint.inputs["Factor"].default_value = 1.0
-    mix_tint.inputs["B"].default_value = (0.11, 0.11, 0.12, 1.0) if is_black else (0.95, 0.94, 0.92, 1.0)
+    if is_black:
+        mix_tint.inputs["B"].default_value = (0.015 * key_var, 0.015 * key_var, 0.017 * key_var, 1.0)
+    else:
+        mix_tint.inputs["B"].default_value = (0.86 * key_var, 0.83 * key_var, 0.78 * key_var, 1.0)
+
+    ao = nt.nodes.new("ShaderNodeAmbientOcclusion")
+    ao.samples = 6
+    ao.inputs["Distance"].default_value = 0.014
+    ao_ramp = nt.nodes.new("ShaderNodeMapRange")
+    ao_ramp.inputs["From Min"].default_value = 0.15
+    ao_ramp.inputs["From Max"].default_value = 1.0
+    ao_ramp.inputs["To Min"].default_value = 0.28 if not is_black else 0.30
+    ao_ramp.inputs["To Max"].default_value = 1.0
+
+    mix_ao = nt.nodes.new("ShaderNodeMix")
+    mix_ao.data_type = "RGBA"
+    mix_ao.blend_type = "MULTIPLY"
+    mix_ao.inputs["Factor"].default_value = 0.92
 
     bump = nt.nodes.new("ShaderNodeBump")
-    bump.inputs["Distance"].default_value = 0.0005
+    bump.inputs["Distance"].default_value = 0.0004
 
     if is_black:
-        bump.inputs["Strength"].default_value = 0.12
+        bump.inputs["Strength"].default_value = 0.08
         if "Specular IOR Level" in bsdf.inputs:
-            bsdf.inputs["Specular IOR Level"].default_value = 0.10
+            bsdf.inputs["Specular IOR Level"].default_value = 0.05
         if "Coat Weight" in bsdf.inputs:
             bsdf.inputs["Coat Weight"].default_value = 0.0
     else:
-        bump.inputs["Strength"].default_value = 0.07
+        bump.inputs["Strength"].default_value = 0.04
         if "Specular IOR Level" in bsdf.inputs:
-            bsdf.inputs["Specular IOR Level"].default_value = 0.34
+            bsdf.inputs["Specular IOR Level"].default_value = 0.44
         if "Coat Weight" in bsdf.inputs:
-            bsdf.inputs["Coat Weight"].default_value = 0.26
-            bsdf.inputs["Coat Roughness"].default_value = 0.14
+            bsdf.inputs["Coat Weight"].default_value = 0.40
+            bsdf.inputs["Coat Roughness"].default_value = 0.08
 
     bsdf.inputs["Emission Color"].default_value = (*impact_rgb, 1.0)
 
-    # Localized strike glow on the back 30% of the key blending smoothly into the falling-note plasma
+    # Localized strike glow strictly at the back 18% of the key under the falling bar
     sep_xyz = nt.nodes.new("ShaderNodeSeparateXYZ")
     map_range = nt.nodes.new("ShaderNodeMapRange")
     map_range.clamp = True
-    map_range.inputs["From Min"].default_value = 0.68
+    map_range.inputs["From Min"].default_value = 0.80
     map_range.inputs["From Max"].default_value = 0.99
     map_range.inputs["To Min"].default_value = 0.0
     map_range.inputs["To Max"].default_value = 1.0
@@ -116,7 +135,10 @@ def make_key_material(name: str, is_black: bool, impact_rgb: tuple[float, float,
     mult.operation = "MULTIPLY"
 
     nt.links.new(tex_alb.outputs["Color"], mix_tint.inputs["A"])
-    nt.links.new(mix_tint.outputs["Result"], bsdf.inputs["Base Color"])
+    nt.links.new(ao.outputs["AO"], ao_ramp.inputs["Value"])
+    nt.links.new(mix_tint.outputs["Result"], mix_ao.inputs["A"])
+    nt.links.new(ao_ramp.outputs["Result"], mix_ao.inputs["B"])
+    nt.links.new(mix_ao.outputs["Result"], bsdf.inputs["Base Color"])
     nt.links.new(tex_rgh.outputs["Color"], bsdf.inputs["Roughness"])
     nt.links.new(tex_bmp.outputs["Color"], bump.inputs["Height"])
     nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
@@ -131,7 +153,7 @@ def make_key_material(name: str, is_black: bool, impact_rgb: tuple[float, float,
 
 
 def make_wood_lacquer_material(name: str) -> bpy.types.Material:
-    """Deep ebony-stained concert grand lacquer case so high-contrast ivory/black keys dominate."""
+    """Mirror-black high-gloss concert grand polyester lacquer with smooth upper fade into the dark note stage."""
     mat = bpy.data.materials.new(name)
     mat.use_nodes = True
     nt = mat.node_tree
@@ -139,37 +161,36 @@ def make_wood_lacquer_material(name: str) -> bpy.types.Material:
 
     out = nt.nodes.new("ShaderNodeOutputMaterial")
     bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+    bsdf.inputs["Base Color"].default_value = (0.005, 0.005, 0.006, 1.0)
+    bsdf.inputs["Roughness"].default_value = 0.055
     if "Coat Weight" in bsdf.inputs:
-        bsdf.inputs["Coat Weight"].default_value = 0.14
-        bsdf.inputs["Coat Roughness"].default_value = 0.24
+        bsdf.inputs["Coat Weight"].default_value = 1.0
+        bsdf.inputs["Coat Roughness"].default_value = 0.025
     if "Specular IOR Level" in bsdf.inputs:
-        bsdf.inputs["Specular IOR Level"].default_value = 0.16
+        bsdf.inputs["Specular IOR Level"].default_value = 0.68
 
-    tex_coord = nt.nodes.new("ShaderNodeTexCoord")
-    mapping = nt.nodes.new("ShaderNodeMapping")
-    mapping.inputs["Scale"].default_value = (2.2, 6.5, 4.0)
-    nt.links.new(tex_coord.outputs["Object"], mapping.inputs["Vector"])
+    # Smooth linear fade at top rear of fallboard (Y = 0.205 -> 0.220) so upper edge melts cleanly into pure black
+    geom = nt.nodes.new("ShaderNodeNewGeometry")
+    sep_pos = nt.nodes.new("ShaderNodeSeparateXYZ")
+    top_fade = nt.nodes.new("ShaderNodeMapRange")
+    top_fade.interpolation_type = "LINEAR"
+    top_fade.clamp = True
+    top_fade.inputs["From Min"].default_value = 0.205
+    top_fade.inputs["From Max"].default_value = 0.220
+    top_fade.inputs["To Min"].default_value = 1.0
+    top_fade.inputs["To Max"].default_value = 0.0
 
-    tex_alb = _add_pbr_tex(nt, TEXTURE_DIR / "wood_albedo.png", mapping, "sRGB")
-    tex_rgh = _add_pbr_tex(nt, TEXTURE_DIR / "wood_roughness.png", mapping, "Non-Color")
-    tex_bmp = _add_pbr_tex(nt, TEXTURE_DIR / "wood_bump.png", mapping, "Non-Color")
+    black_void = nt.nodes.new("ShaderNodeEmission")
+    black_void.inputs["Color"].default_value = (0.0, 0.0, 0.0, 1.0)
+    black_void.inputs["Strength"].default_value = 0.0
 
-    mix_dark = nt.nodes.new("ShaderNodeMix")
-    mix_dark.data_type = "RGBA"
-    mix_dark.blend_type = "MULTIPLY"
-    mix_dark.inputs["Factor"].default_value = 1.0
-    mix_dark.inputs["B"].default_value = (0.18, 0.16, 0.15, 1.0)
-
-    bump = nt.nodes.new("ShaderNodeBump")
-    bump.inputs["Strength"].default_value = 0.12
-    bump.inputs["Distance"].default_value = 0.0007
-
-    nt.links.new(tex_alb.outputs["Color"], mix_dark.inputs["A"])
-    nt.links.new(mix_dark.outputs["Result"], bsdf.inputs["Base Color"])
-    nt.links.new(tex_rgh.outputs["Color"], bsdf.inputs["Roughness"])
-    nt.links.new(tex_bmp.outputs["Color"], bump.inputs["Height"])
-    nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
-    nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+    mix_sh = nt.nodes.new("ShaderNodeMixShader")
+    nt.links.new(geom.outputs["Position"], sep_pos.inputs["Vector"])
+    nt.links.new(sep_pos.outputs["Y"], top_fade.inputs["Value"])
+    nt.links.new(top_fade.outputs["Result"], mix_sh.inputs["Fac"])
+    nt.links.new(black_void.outputs["Emission"], mix_sh.inputs[1])
+    nt.links.new(bsdf.outputs["BSDF"], mix_sh.inputs[2])
+    nt.links.new(mix_sh.outputs["Shader"], out.inputs["Surface"])
     return mat
 
 
@@ -247,8 +268,11 @@ def create_tapered_black_key_mesh(name: str, w_bot: float, w_top: float, length:
     return mesh
 
 
-def build_88_key_piano(impact_rgb: tuple[float, float, float] = (0.58, 0.28, 1.00)) -> dict[int, tuple[bpy.types.Object, bpy.types.Material, bool]]:
-    """Build 88 individually animated keys pivoting from Y = WHITE_KEY_LEN_M."""
+def build_88_key_piano(
+    impact_rgb: tuple[float, float, float] = (0.58, 0.28, 1.00),
+    brand: str = "PAUL",
+) -> dict[int, tuple[bpy.types.Object, bpy.types.Material, bool]]:
+    """Build mirror-lacquer PAUL concert piano with beveled keys, left OLED inlay, right knob/fader, and crimson felt."""
     col = bpy.data.collections.new("Piano88")
     bpy.context.scene.collection.children.link(col)
 
@@ -256,14 +280,26 @@ def build_88_key_piano(impact_rgb: tuple[float, float, float] = (0.58, 0.28, 1.0
     total_w = len(white_pitches) * WHITE_KEY_PITCH_M
     x_start = -total_w * 0.5 + WHITE_KEY_PITCH_M * 0.5
 
-    case_mat = make_wood_lacquer_material("PianoWoodLacquer")
-    brass_mat = make_lacquer_material("BrassTrim", (0.48, 0.34, 0.14), roughness=0.28, coat=0.15)
-    brass_mat.node_tree.nodes["Principled BSDF"].inputs["Metallic"].default_value = 0.92
+    case_mat = make_wood_lacquer_material("PianoBlackLacquer")
+    brass_mat = make_lacquer_material("ChampagneGold", (0.78, 0.60, 0.30), roughness=0.34, coat=0.15)
+    brass_bsdf = brass_mat.node_tree.nodes["Principled BSDF"]
+    brass_bsdf.inputs["Metallic"].default_value = 0.68
+    brass_bsdf.inputs["Emission Color"].default_value = (0.78, 0.60, 0.30, 1.0)
+    brass_bsdf.inputs["Emission Strength"].default_value = 0.28
+    chrome_mat = make_lacquer_material("DarkChromeTrim", (0.28, 0.29, 0.31), roughness=0.26, coat=0.35)
+    chrome_mat.node_tree.nodes["Principled BSDF"].inputs["Metallic"].default_value = 0.92
+    oled_mat = make_lacquer_material("CheekOLEDGlass", (0.012, 0.014, 0.018), roughness=0.05, coat=0.95)
     felt_mat = make_felt_material("CrimsonFelt")
     backdrop_mat = make_lacquer_material("PureBlackStage", (0.0, 0.0, 0.0), roughness=1.0, coat=0.0)
     backdrop_mat.node_tree.nodes["Principled BSDF"].inputs["Specular IOR Level"].default_value = 0.0
 
-    def add_box(name: str, size: tuple[float, float, float], loc: tuple[float, float, float], mat: bpy.types.Material, bevel_w: float = 0.0) -> bpy.types.Object:
+    def add_box(
+        name: str,
+        size: tuple[float, float, float],
+        loc: tuple[float, float, float],
+        mat: bpy.types.Material,
+        bevel_w: float = 0.0,
+    ) -> bpy.types.Object:
         bpy.ops.mesh.primitive_cube_add(size=1.0, location=loc)
         obj = bpy.context.active_object
         obj.name = name
@@ -272,22 +308,56 @@ def build_88_key_piano(impact_rgb: tuple[float, float, float] = (0.58, 0.28, 1.0
         if bevel_w > 0:
             bev = obj.modifiers.new("Bevel", "BEVEL")
             bev.width = bevel_w
-            bev.segments = 2
+            bev.segments = 3
         obj.data.materials.append(mat)
         for c in list(obj.users_collection):
             c.objects.unlink(obj)
         col.objects.link(obj)
         return obj
 
-    # Pure pitch-black floor + realistic grand piano fallboard, keyslip, brass strip, and side cheeks
+    # Mirror-lacquer chassis matching PAUL reference piano
     add_box("StageFloor", (3.5, 3.0, 0.02), (0.0, 0.0, -0.055), backdrop_mat)
-    add_box("KeybedBase", (total_w + 0.14, WHITE_KEY_LEN_M + 0.09, 0.024), (0.0, WHITE_KEY_LEN_M * 0.5 + 0.005, -0.025), case_mat)
-    add_box("FallboardBack", (total_w + 0.14, 0.050, 0.052), (0.0, WHITE_KEY_LEN_M + 0.027, 0.010), case_mat, bevel_w=0.003)
-    add_box("KeyslipFront", (total_w + 0.14, 0.016, 0.026), (0.0, -0.011, -0.007), case_mat, bevel_w=0.002)
-    add_box("BrassTrimBack", (total_w + 0.02, 0.0025, 0.004), (0.0, WHITE_KEY_LEN_M + 0.004, 0.034), brass_mat)
-    add_box("CheekLeft", (0.062, WHITE_KEY_LEN_M + 0.05, 0.040), (-total_w * 0.5 - 0.033, WHITE_KEY_LEN_M * 0.5 + 0.008, 0.004), case_mat, bevel_w=0.003)
-    add_box("CheekRight", (0.062, WHITE_KEY_LEN_M + 0.05, 0.040), (total_w * 0.5 + 0.033, WHITE_KEY_LEN_M * 0.5 + 0.008, 0.004), case_mat, bevel_w=0.003)
-    add_box("BackFeltStrip", (total_w + 0.006, 0.006, 0.010), (0.0, WHITE_KEY_LEN_M - 0.001, 0.003), felt_mat)
+    add_box("KeybedBase", (total_w + 0.088, WHITE_KEY_LEN_M + 0.082, 0.024), (0.0, WHITE_KEY_LEN_M * 0.5 + 0.008, -0.025), case_mat)
+    add_box("FallboardBack", (total_w + 0.088, 0.064, 0.052), (0.0, WHITE_KEY_LEN_M + 0.032, 0.011), case_mat, bevel_w=0.0035)
+    add_box("KeyslipFront", (total_w + 0.088, 0.016, 0.024), (0.0, -0.010, -0.006), case_mat, bevel_w=0.0020)
+    add_box("BackFeltStrip", (total_w + 0.004, 0.0055, 0.011), (0.0, WHITE_KEY_LEN_M - 0.001, 0.003), felt_mat)
+
+    cheek_w = 0.038
+    cx_left = -total_w * 0.5 - cheek_w * 0.5 - 0.002
+    cx_right = total_w * 0.5 + cheek_w * 0.5 + 0.002
+    add_box("CheekLeft", (cheek_w, WHITE_KEY_LEN_M + 0.044, 0.040), (cx_left, WHITE_KEY_LEN_M * 0.5 + 0.010, 0.004), case_mat, bevel_w=0.003)
+    add_box("CheekRight", (cheek_w, WHITE_KEY_LEN_M + 0.044, 0.040), (cx_right, WHITE_KEY_LEN_M * 0.5 + 0.010, 0.004), case_mat, bevel_w=0.003)
+
+    # Subtle left cheek OLED glass inlay + right cheek rotary knob & slider (clean Z clearance above cheeks)
+    add_box("CheekLeftBezel", (0.026, 0.036, 0.002), (cx_left, WHITE_KEY_LEN_M - 0.028, 0.0246), chrome_mat, bevel_w=0.0005)
+    add_box("CheekLeftOLED", (0.023, 0.033, 0.0025), (cx_left, WHITE_KEY_LEN_M - 0.028, 0.0252), oled_mat)
+    add_box("CheekRightSlider", (0.005, 0.036, 0.002), (cx_right, 0.055, 0.0248), chrome_mat)
+    bpy.ops.mesh.primitive_cylinder_add(vertices=20, radius=0.0048, depth=0.006, location=(cx_right, 0.108, 0.0265))
+    knob = bpy.context.active_object
+    knob.name = "CheekRightKnob"
+    knob.data.materials.append(chrome_mat)
+    for c in list(knob.users_collection):
+        c.objects.unlink(knob)
+    col.objects.link(knob)
+
+    # Centered wide-tracked brushed-gold serif lettering ("P   A   U   L") strictly above FallboardBack (Z=0.0376 > 0.0370)
+    clean_brand = "   ".join(list(brand.strip().upper())) if brand.strip() else ""
+    if clean_brand:
+        bpy.ops.object.text_add(location=(0.0, WHITE_KEY_LEN_M + 0.030, 0.0376), rotation=(0.0, 0.0, 0.0))
+        txt_obj = bpy.context.active_object
+        txt_obj.name = "FallboardBrandText"
+        txt_obj.data.body = clean_brand
+        txt_obj.data.align_x = "CENTER"
+        txt_obj.data.align_y = "CENTER"
+        txt_obj.data.size = 0.021
+        txt_obj.data.extrude = 0.0003
+        font_p = Path("/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf")
+        if font_p.exists():
+            txt_obj.data.font = bpy.data.fonts.load(str(font_p), check_existing=True)
+        txt_obj.data.materials.append(brass_mat)
+        for c in list(txt_obj.users_collection):
+            c.objects.unlink(txt_obj)
+        col.objects.link(txt_obj)
 
     keys: dict[int, tuple[bpy.types.Object, bpy.types.Material, bool]] = {}
     white_x: dict[int, float] = {}
@@ -304,10 +374,10 @@ def build_88_key_piano(impact_rgb: tuple[float, float, float] = (0.58, 0.28, 1.0
         bpy.ops.object.origin_set(type="ORIGIN_CURSOR")
 
         bev = obj.modifiers.new("Bevel", "BEVEL")
-        bev.width = 0.0010
+        bev.width = 0.0009
         bev.segments = 2
 
-        mat = make_key_material(f"MatKey_{p}", is_black=False, impact_rgb=impact_rgb)
+        mat = make_key_material(f"MatKey_{p}", is_black=False, impact_rgb=impact_rgb, pitch=p)
         obj.data.materials.append(mat)
         obj.rotation_mode = "XYZ"
         for c in list(obj.users_collection):
@@ -323,10 +393,10 @@ def build_88_key_piano(impact_rgb: tuple[float, float, float] = (0.58, 0.28, 1.0
             obj = bpy.data.objects.new(f"Key_{p:03d}", mesh)
             obj.location = Vector((kx, WHITE_KEY_LEN_M, BLACK_KEY_HEIGHT_M))
             bev = obj.modifiers.new("Bevel", "BEVEL")
-            bev.width = 0.0010
+            bev.width = 0.0011
             bev.segments = 2
 
-            mat = make_key_material(f"MatKey_{p}", is_black=True, impact_rgb=impact_rgb)
+            mat = make_key_material(f"MatKey_{p}", is_black=True, impact_rgb=impact_rgb, pitch=p)
             obj.data.materials.append(mat)
             obj.rotation_mode = "XYZ"
             col.objects.link(obj)
@@ -453,7 +523,7 @@ def animate_scene(plan_path: Path, keys: dict, rig_info: dict, impact_rgb: tuple
         val_node = mat.node_tree.nodes["KeyGlowAmount"]
         em_inp = val_node.outputs[0]
         max_angle = math.radians(-4.8 if not is_black else -5.2)
-        max_emit = (2.8 if not is_black else 2.2) if has_impact else 0.0
+        max_emit = (0.85 if not is_black else 0.70) if has_impact else 0.0
 
         n_arr = len(arr)
         for frame_idx, v in enumerate(arr):
@@ -489,7 +559,7 @@ def animate_scene(plan_path: Path, keys: dict, rig_info: dict, impact_rgb: tuple
 
             dx = wx - wr_rest.x
             dy = wy - wr_rest.y
-            elb_empty.location = (elb_rest.x + dx * 0.85, elb_rest.y + dy * 0.45, elb_rest.z)
+            elb_empty.location = (elb_rest.x + dx * 0.94, elb_rest.y + dy * 0.72, elb_rest.z)
             elb_empty.keyframe_insert(data_path="location", frame=frame_idx)
 
         for fi in range(1, 6):
@@ -508,7 +578,7 @@ def animate_scene(plan_path: Path, keys: dict, rig_info: dict, impact_rgb: tuple
             l_obj.name = f"ImpactLight_{idx_l}"
             l_obj.data.color = impact_rgb
             l_obj.data.energy = 0.0
-            l_obj.data.shadow_soft_size = 0.048
+            l_obj.data.shadow_soft_size = 0.016
             l_obj.data.use_shadow = False
             impact_lights.append(l_obj)
 
@@ -530,8 +600,8 @@ def animate_scene(plan_path: Path, keys: dict, rig_info: dict, impact_rgb: tuple
                     n = active_hits[idx_l]
                     kx = keys[n["pitch"]][0].location.x
                     vel_f = 0.60 + 0.55 * (n["velocity"] / 127.0)
-                    l_obj.location = (kx, 0.135, 0.038)
-                    l_obj.data.energy = 1.15 * vel_f
+                    l_obj.location = (kx, 0.145, 0.022)
+                    l_obj.data.energy = 0.18 * vel_f
                 else:
                     l_obj.data.energy = 0.0
                 l_obj.keyframe_insert(data_path="location", frame=frame_idx)
@@ -545,34 +615,69 @@ def setup_camera_and_lighting(res_x: int, res_y: int, samples: int, border_only:
     scene.world.node_tree.nodes["Background"].inputs["Color"].default_value = (0.0, 0.0, 0.0, 1.0)
     scene.world.node_tree.nodes["Background"].inputs["Strength"].default_value = 0.0
 
-    # Top-down camera framing all 88 keys 100% edge-to-edge (1.222 m width at z=1.695)
-    bpy.ops.object.camera_add(location=(0.0, 0.135, 1.695), rotation=(0.0, 0.0, 0.0))
+    # Top-down camera framing PAUL piano + all 88 keys + side cheeks cleanly edge-to-edge (world_w = 1.310 m at z=1.82)
+    bpy.ops.object.camera_add(location=(0.0, 0.135, 1.820), rotation=(0.0, 0.0, 0.0))
     cam = bpy.context.active_object
     cam.data.lens = 50.0
     cam.data.clip_start = 0.05
     cam.data.clip_end = 10.0
     scene.camera = cam
 
-    # Board-only focused barndoor lighting: positioned behind the fallboard angled down (-14 deg)
-    bpy.ops.object.light_add(type="AREA", location=(0.0, 0.24, 0.72), rotation=(math.radians(-14), 0.0, 0.0))
-    piano_lamp = bpy.context.active_object
-    piano_lamp.data.shape = "RECTANGLE"
-    piano_lamp.data.size = 1.24
-    piano_lamp.data.size_y = 0.11
-    piano_lamp.data.energy = 2.9
-    piano_lamp.data.color = (1.0, 0.78, 0.54)  # warm 3200K tungsten overhead piano lamp
-    if hasattr(piano_lamp.data, "spread"):
-        piano_lamp.data.spread = math.radians(24)
-    piano_lamp.data.use_shadow = True
+    def aim_at(obj: bpy.types.Object, target: tuple[float, float, float]) -> None:
+        direction = Vector(target) - obj.location
+        obj.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
 
-    # Delicate warm-amber edge rim strictly on the keyboard strip so dark gloved fingers read cleanly over jet-black sharps
-    bpy.ops.object.light_add(type="AREA", location=(0.0, 0.25, 0.19), rotation=(math.radians(-64), 0.0, 0.0))
+    # Even overhead studio slit lighting all 88 keys A0-C8 uniformly with tight front-back falloff (angled off-vertical to avoid key glare)
+    bpy.ops.object.light_add(type="AREA", location=(0.0, 0.015, 0.90))
+    overhead_slit = bpy.context.active_object
+    overhead_slit.name = "StudioOverheadSlit"
+    aim_at(overhead_slit, (0.0, 0.085, 0.01))
+    overhead_slit.data.shape = "RECTANGLE"
+    overhead_slit.data.size = 1.38
+    overhead_slit.data.size_y = 0.06
+    overhead_slit.data.energy = 2.05
+    overhead_slit.data.color = (1.0, 0.91, 0.82)  # warm-neutral white 4200K
+    if hasattr(overhead_slit.data, "spread"):
+        overhead_slit.data.spread = math.radians(30)
+    overhead_slit.data.use_shadow = True
+
+    # Sculpted lower-angle raking side-left studio key casting authentic shadow relief along knuckles, veins, tendons & cuffs
+    bpy.ops.object.light_add(type="AREA", location=(-0.82, 0.12, 0.56))
+    sculpt_lamp = bpy.context.active_object
+    sculpt_lamp.name = "StudioSideSculpt"
+    aim_at(sculpt_lamp, (0.0, 0.025, 0.02))
+    sculpt_lamp.data.shape = "RECTANGLE"
+    sculpt_lamp.data.size = 0.44
+    sculpt_lamp.data.size_y = 0.16
+    sculpt_lamp.data.energy = 8.8
+    sculpt_lamp.data.color = (1.0, 0.85, 0.74)  # warm studio sculpting key
+    if hasattr(sculpt_lamp.data, "spread"):
+        sculpt_lamp.data.spread = math.radians(60)
+    sculpt_lamp.data.use_shadow = True
+
+    # Subtle right-front fill so shadow side keeps skin depth without flattening veins/creases
+    bpy.ops.object.light_add(type="AREA", location=(0.45, -0.01, 0.88))
+    fill_lamp = bpy.context.active_object
+    fill_lamp.name = "StudioFillSlit"
+    aim_at(fill_lamp, (0.0, 0.03, 0.02))
+    fill_lamp.data.shape = "RECTANGLE"
+    fill_lamp.data.size = 1.36
+    fill_lamp.data.size_y = 0.14
+    fill_lamp.data.energy = 0.45
+    fill_lamp.data.color = (0.88, 0.92, 1.00)
+    if hasattr(fill_lamp.data, "spread"):
+        fill_lamp.data.spread = math.radians(34)
+    fill_lamp.data.use_shadow = False
+
+    # Crisp raking rear edge rim catching ebony sharp bevels, fingernails & PAUL brushed gold lettering
+    bpy.ops.object.light_add(type="AREA", location=(0.0, 0.25, 0.19), rotation=(math.radians(-68), 0.0, 0.0))
     rim = bpy.context.active_object
+    rim.name = "EbonyEdgeRim"
     rim.data.shape = "RECTANGLE"
-    rim.data.size = 1.22
+    rim.data.size = 1.32
     rim.data.size_y = 0.025
-    rim.data.energy = 0.22
-    rim.data.color = (1.0, 0.76, 0.52)
+    rim.data.energy = 0.34
+    rim.data.color = (1.0, 0.93, 0.85)
     if hasattr(rim.data, "spread"):
         rim.data.spread = math.radians(26)
     rim.data.use_shadow = False
@@ -616,7 +721,7 @@ def setup_camera_and_lighting(res_x: int, res_y: int, samples: int, border_only:
         scene.render.border_min_x = 0.0
         scene.render.border_max_x = 1.0
         scene.render.border_min_y = 0.0
-        scene.render.border_max_y = 0.63
+        scene.render.border_max_y = 0.64
 
 
 def main() -> None:
@@ -634,11 +739,12 @@ def main() -> None:
     parser.add_argument("--samples", type=int, default=6)
     parser.add_argument("--engine", default="EEVEE", choices=["EEVEE", "CYCLES"])
     parser.add_argument("--impact-light", default="violet", choices=list(IMPACT_PALETTES.keys()))
+    parser.add_argument("--brand", default="PAUL")
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else [])
 
     impact_rgb = IMPACT_PALETTES[args.impact_light]
     bpy.ops.wm.open_mainfile(filepath=args.hand_blend)
-    keys = build_88_key_piano(impact_rgb=impact_rgb)
+    keys = build_88_key_piano(impact_rgb=impact_rgb, brand=args.brand)
     rig_info = setup_hand_ik_rig()
     animate_scene(Path(args.plan), keys, rig_info, impact_rgb=impact_rgb)
     setup_camera_and_lighting(args.res_x, args.res_y, args.samples, border_only=True, engine=args.engine)

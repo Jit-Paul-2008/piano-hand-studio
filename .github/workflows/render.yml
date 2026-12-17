@@ -6,7 +6,7 @@ on:
       midi_file:
         description: "Path to MIDI file in repo"
         required: true
-        default: "assets/mahabharat_30s.mid"
+        default: "assets/mahabharat_10s.mid"
       title:
         description: "Intro title"
         required: true
@@ -22,13 +22,13 @@ on:
       hand_style:
         description: "Hand appearance"
         type: choice
-        options: ["gloved", "bare"]
-        default: "gloved"
+        options: ["bare", "gloved"]
+        default: "bare"
       impact_light:
         description: "Falling-note color & interactive light cast onto hands/keys"
         type: choice
-        options: ["violet", "gold", "cyan", "crimson", "off"]
-        default: "violet"
+        options: ["gold", "violet", "cyan", "crimson", "off"]
+        default: "gold"
       piano_sound:
         description: "Audio synthesizer"
         type: choice

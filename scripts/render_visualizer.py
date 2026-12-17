@@ -83,8 +83,8 @@ def render_and_composite(
     n_frames = plan["n_frames"]
     notes = plan["notes"]
 
-    # Camera math matching build_blender_scene.py (loc=(0, 0.135, 1.695), lens=50mm, sensor=36mm)
-    cam_z = 1.695
+    # Camera math matching build_blender_scene.py (loc=(0, 0.135, 1.820), lens=50mm, sensor=36mm)
+    cam_z = 1.820
     cam_y = 0.135
     world_w = cam_z * (36.0 / 50.0)
     world_h = world_w * (res_y / res_x)
@@ -116,7 +116,7 @@ def render_and_composite(
         wm_text = " ".join(watermark.strip().upper())
         bbox = wm_draw.textbbox((0, 0), wm_text, font=font_wm)
         tw = bbox[2] - bbox[0]
-        wm_draw.text(((res_x - tw) // 2, int(res_y * 0.895)), wm_text, font=font_wm, fill=(205, 198, 215, 112))
+        wm_draw.text(((res_x - tw) // 2, int(res_y * 0.942)), wm_text, font=font_wm, fill=(205, 198, 215, 108))
 
     # Open FFmpeg rawvideo pipe + audio mux (unless saving single PNG previews)
     proc = None
