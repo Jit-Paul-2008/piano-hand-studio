@@ -1,0 +1,175 @@
+name: Render Piano Video
+
+on:
+  workflow_dispatch:
+    inputs:
+      midi_file:
+        description: "Path to MIDI file in repo"
+        required: true
+        default: "assets/mahabharat_30s.mid"
+      title:
+        description: "Intro title"
+        required: true
+        default: "Mahabharat"
+      subtitle:
+        description: "Intro subtitle"
+        required: true
+        default: "HAI KATHA SANGRAM KI"
+      fps:
+        description: "Frame rate"
+        required: true
+        default: "30"
+      res_x:
+        description: "Video width"
+        required: true
+        default: "1920"
+      res_y:
+        description: "Video height"
+        required: true
+        default: "1080"
+      samples:
+        description: "EEVEE render samples"
+        required: true
+        default: "6"
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      n_frames: ${{ steps.plan.outputs.n_frames }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Python deps & FluidSynth piano SoundFont
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fluidsynth fluid-soundfont-gm
+          pip install -q mido numpy scipy pillow
+      - name: Synthesize grand piano audio & MIDI hand plan
+        id: plan
+        run: |
+          mkdir -p output
+          if [ -f /usr/share/sounds/sf2/FluidR3_GM.sf2 ]; then
+            fluidsynth -ni -g 1.2 -R 1 -C 0 -F output/audio.wav -r 44100 /usr/share/sounds/sf2/FluidR3_GM.sf2 "${{ inputs.midi_file }}"
+          else
+            python scripts/synth_piano.py "${{ inputs.midi_file }}" output/audio.wav
+          fi
+          PYTHONPATH=. python - << 'EOF'
+          import json
+          from pathlib import Path
+          from scripts.midi_fingering import parse_midi_with_hands, plan_hand_trajectories
+          events, dur = parse_midi_with_hands(Path("${{ inputs.midi_file }}"))
+          plan = plan_hand_trajectories(events, dur, fps=int("${{ inputs.fps }}"))
+          Path("output/performance_plan.json").write_text(json.dumps(plan))
+          print(f"Planned {len(events)} notes, {plan['n_frames']} frames @ {plan['fps']}fps")
+          with open("${{ env.GITHUB_OUTPUT }}", "a") as fh:
+              fh.write(f"n_frames={plan['n_frames']}\n")
+          EOF
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prep-data
+          path: |
+            output/audio.wav
+            output/performance_plan.json
+
+  render-chunk:
+    needs: prepare
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        chunk: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install headless Blender & GL dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libx11-6 libxi6 libxrender1 libxxf86vm1 libxfixes3 libgl1 libegl1 libgl1-mesa-dri libgbm1 libxkbcommon0 libsm6 xvfb
+      - name: Cache Blender 4.5.18
+        id: cache-blender
+        uses: actions/cache@v4
+        with:
+          path: .tools/blender
+          key: blender-4.5.18-linux-x64
+      - name: Download Blender 4.5.18
+        if: steps.cache-blender.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p .tools
+          curl -fsSL -o /tmp/blender.tar.xz https://download.blender.org/release/Blender4.5/blender-4.5.18-linux-x64.tar.xz
+          tar -xf /tmp/blender.tar.xz -C .tools
+          mv .tools/blender-4.5.18-linux-x64 .tools/blender
+          rm /tmp/blender.tar.xz
+      - uses: actions/download-artifact@v4
+        with:
+          name: prep-data
+          path: output
+      - name: Build hand asset if missing
+        if: ${{ !hashFiles('assets/piano_hands.blend') }}
+        run: |
+          mkdir -p .tools/blender_user
+          curl -fsSL -o /tmp/mpfb.zip "https://extensions.blender.org/download/sha256:c075b3e9b94b8e5556a5f03f4653602d02ea306de08126e8f55ed6dee28a2dad/add-on-mpfb-v2.0.18.zip"
+          env BLENDER_USER_RESOURCES="$PWD/.tools/blender_user" .tools/blender/blender --command extension install-file -r user_default -e /tmp/mpfb.zip
+          env BLENDER_USER_RESOURCES="$PWD/.tools/blender_user" .tools/blender/blender -b --python scripts/build_hand_asset.py
+      - name: Render frame slice ${{ matrix.chunk }} / 16
+        run: |
+          mkdir -p .tools/blender_user output/frames
+          TOTAL=${{ needs.prepare.outputs.n_frames }}
+          CHUNKS=16
+          CHUNK=${{ matrix.chunk }}
+          START=$(( TOTAL * CHUNK / CHUNKS ))
+          END=$(( TOTAL * (CHUNK + 1) / CHUNKS - 1 ))
+          echo "Rendering frames $START .. $END of $TOTAL"
+          if [ "$START" -le "$END" ]; then
+            xvfb-run -a env BLENDER_USER_RESOURCES="$PWD/.tools/blender_user" .tools/blender/blender -b --python scripts/build_blender_scene.py -- \
+              --hand-blend assets/piano_hands.blend \
+              --plan output/performance_plan.json \
+              --render-dir output/frames \
+              --start-frame "$START" \
+              --end-frame "$END" \
+              --res-x "${{ inputs.res_x }}" \
+              --res-y "${{ inputs.res_y }}" \
+              --samples "${{ inputs.samples }}"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frames-chunk-${{ matrix.chunk }}
+          path: output/frames/*.png
+
+  composite:
+    needs: [prepare, render-chunk]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Python deps & ffmpeg
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          pip install -q mido numpy scipy pillow
+      - uses: actions/download-artifact@v4
+        with:
+          name: prep-data
+          path: output
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: frames-chunk-*
+          path: output/frames
+          merge-multiple: true
+      - name: Composite falling-note VFX & audio into MP4
+        run: |
+          python scripts/render_visualizer.py \
+            --plan output/performance_plan.json \
+            --blender-dir output/frames \
+            --audio output/audio.wav \
+            --out output/final_video.mp4 \
+            --title "${{ inputs.title }}" \
+            --subtitle "${{ inputs.subtitle }}" \
+            --res-x "${{ inputs.res_x }}" \
+            --res-y "${{ inputs.res_y }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: final-video
+          path: output/final_video.mp4

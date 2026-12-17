@@ -1,0 +1,487 @@
+#!/usr/bin/env python3
+"""Build realistic tapered 88-key grand piano + black-gloved IK hands + clean studio lighting."""
+
+import argparse
+import json
+import math
+from pathlib import Path
+import sys
+import bmesh
+import bpy
+from mathutils import Euler, Quaternion, Vector
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from midi_fingering import (
+    BLACK_KEY_HEIGHT_M,
+    BLACK_KEY_LEN_M,
+    BLACK_KEY_WIDTH_M,
+    BLACK_OFFSET_RATIO,
+    BLACK_PC,
+    MIDI_MAX,
+    MIDI_MIN,
+    WHITE_KEY_LEN_M,
+    WHITE_KEY_PITCH_M,
+    WHITE_KEY_WIDTH_M,
+)
+
+
+def make_key_material(name: str, is_black: bool) -> bpy.types.Material:
+    """Create glossy ivory or tapered-ebony key shader with back-edge Y-gradient press glow."""
+    mat = bpy.data.materials.new(name)
+    mat.use_nodes = True
+    nt = mat.node_tree
+    nt.nodes.clear()
+
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+
+    if is_black:
+        bsdf.inputs["Base Color"].default_value = (0.006, 0.006, 0.008, 1.0)
+        bsdf.inputs["Roughness"].default_value = 0.26
+        if "Specular IOR Level" in bsdf.inputs:
+            bsdf.inputs["Specular IOR Level"].default_value = 0.24
+        if "Coat Weight" in bsdf.inputs:
+            bsdf.inputs["Coat Weight"].default_value = 0.35
+            bsdf.inputs["Coat Roughness"].default_value = 0.14
+        em_color = (0.50, 0.26, 1.0, 1.0)
+    else:
+        bsdf.inputs["Base Color"].default_value = (0.87, 0.85, 0.81, 1.0)
+        bsdf.inputs["Roughness"].default_value = 0.16
+        if "Specular IOR Level" in bsdf.inputs:
+            bsdf.inputs["Specular IOR Level"].default_value = 0.45
+        if "Coat Weight" in bsdf.inputs:
+            bsdf.inputs["Coat Weight"].default_value = 0.65
+            bsdf.inputs["Coat Roughness"].default_value = 0.07
+        em_color = (0.45, 0.38, 1.0, 1.0)
+
+    bsdf.inputs["Emission Color"].default_value = em_color
+
+    # Drive emission strength via a Value node (animated) * Y-gradient (bright near back of key Y=0.55..1.0)
+    tex_coord = nt.nodes.new("ShaderNodeTexCoord")
+    sep_xyz = nt.nodes.new("ShaderNodeSeparateXYZ")
+    map_range = nt.nodes.new("ShaderNodeMapRange")
+    map_range.clamp = True
+    map_range.inputs["From Min"].default_value = 0.42 if not is_black else 0.30
+    map_range.inputs["From Max"].default_value = 0.96
+    map_range.inputs["To Min"].default_value = 0.05
+    map_range.inputs["To Max"].default_value = 1.0
+
+    val_node = nt.nodes.new("ShaderNodeValue")
+    val_node.name = "KeyGlowAmount"
+    val_node.outputs[0].default_value = 0.0
+
+    mult = nt.nodes.new("ShaderNodeMath")
+    mult.operation = "MULTIPLY"
+
+    nt.links.new(tex_coord.outputs["Generated"], sep_xyz.inputs["Vector"])
+    nt.links.new(sep_xyz.outputs["Y"], map_range.inputs["Value"])
+    nt.links.new(map_range.outputs["Result"], mult.inputs[0])
+    nt.links.new(val_node.outputs[0], mult.inputs[1])
+    nt.links.new(mult.outputs["Value"], bsdf.inputs["Emission Strength"])
+    nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+    return mat
+
+
+def make_lacquer_material(name: str, color: tuple[float, float, float], roughness: float = 0.12, coat: float = 0.9) -> bpy.types.Material:
+    mat = bpy.data.materials.new(name)
+    mat.use_nodes = True
+    bsdf = mat.node_tree.nodes["Principled BSDF"]
+    bsdf.inputs["Base Color"].default_value = (*color, 1.0)
+    bsdf.inputs["Roughness"].default_value = roughness
+    if "Coat Weight" in bsdf.inputs:
+        bsdf.inputs["Coat Weight"].default_value = coat
+        bsdf.inputs["Coat Roughness"].default_value = 0.05
+    return mat
+
+
+def create_tapered_black_key_mesh(name: str, w_bot: float, w_top: float, length: float, height: float) -> bpy.types.Mesh:
+    """Create a realistic Steinway-style tapered trapezoidal black key mesh with sloped front."""
+    bm = bmesh.new()
+    hb = w_bot * 0.5
+    ht = w_top * 0.5
+    y0 = -length
+    y_front_top = -length + 0.012
+    y1 = 0.0
+
+    # Bottom rectangle (z = -height)
+    v_b0 = bm.verts.new((-hb, y0, -height))
+    v_b1 = bm.verts.new((hb, y0, -height))
+    v_b2 = bm.verts.new((hb, y1, -height))
+    v_b3 = bm.verts.new((-hb, y1, -height))
+
+    # Tapered top rectangle (z = 0, sloped front)
+    v_t0 = bm.verts.new((-ht, y_front_top, 0.0))
+    v_t1 = bm.verts.new((ht, y_front_top, 0.0))
+    v_t2 = bm.verts.new((ht, y1, 0.0))
+    v_t3 = bm.verts.new((-ht, y1, 0.0))
+
+    bm.faces.new((v_t0, v_t1, v_t2, v_t3))
+    bm.faces.new((v_b3, v_b2, v_b1, v_b0))
+    bm.faces.new((v_b0, v_b1, v_t1, v_t0))
+    bm.faces.new((v_b1, v_b2, v_t2, v_t1))
+    bm.faces.new((v_b2, v_b3, v_t3, v_t2))
+    bm.faces.new((v_b3, v_b0, v_t0, v_t3))
+
+    mesh = bpy.data.meshes.new(name)
+    bm.to_mesh(mesh)
+    bm.free()
+    return mesh
+
+
+def build_88_key_piano() -> dict[int, tuple[bpy.types.Object, bpy.types.Material, bool]]:
+    """Build 88 individually animated keys pivoting from Y = WHITE_KEY_LEN_M."""
+    col = bpy.data.collections.new("Piano88")
+    bpy.context.scene.collection.children.link(col)
+
+    white_pitches = [p for p in range(MIDI_MIN, MIDI_MAX + 1) if (p % 12) not in BLACK_PC]
+    total_w = len(white_pitches) * WHITE_KEY_PITCH_M
+    x_start = -total_w * 0.5 + WHITE_KEY_PITCH_M * 0.5
+
+    case_mat = make_lacquer_material("PianoLacquer", (0.004, 0.004, 0.006), roughness=0.32, coat=0.25)
+    case_mat.node_tree.nodes["Principled BSDF"].inputs["Specular IOR Level"].default_value = 0.18
+    brass_mat = make_lacquer_material("BrassTrim", (0.55, 0.40, 0.16), roughness=0.25, coat=0.2)
+    brass_mat.node_tree.nodes["Principled BSDF"].inputs["Metallic"].default_value = 0.92
+    felt_mat = make_lacquer_material("CrimsonFelt", (0.20, 0.008, 0.014), roughness=0.92, coat=0.0)
+    backdrop_mat = make_lacquer_material("PureBlackStage", (0.0, 0.0, 0.0), roughness=1.0, coat=0.0)
+    backdrop_mat.node_tree.nodes["Principled BSDF"].inputs["Specular IOR Level"].default_value = 0.0
+
+    def add_box(name: str, size: tuple[float, float, float], loc: tuple[float, float, float], mat: bpy.types.Material, bevel_w: float = 0.0) -> bpy.types.Object:
+        bpy.ops.mesh.primitive_cube_add(size=1.0, location=loc)
+        obj = bpy.context.active_object
+        obj.name = name
+        obj.scale = size
+        bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+        if bevel_w > 0:
+            bev = obj.modifiers.new("Bevel", "BEVEL")
+            bev.width = bevel_w
+            bev.segments = 2
+        obj.data.materials.append(mat)
+        for c in list(obj.users_collection):
+            c.objects.unlink(obj)
+        col.objects.link(obj)
+        return obj
+
+    # Pure pitch-black floor + realistic grand piano fallboard, keyslip, brass strip, and side cheeks
+    add_box("StageFloor", (3.5, 3.0, 0.02), (0.0, 0.0, -0.055), backdrop_mat)
+    add_box("KeybedBase", (total_w + 0.14, WHITE_KEY_LEN_M + 0.09, 0.024), (0.0, WHITE_KEY_LEN_M * 0.5 + 0.005, -0.025), case_mat)
+    add_box("FallboardBack", (total_w + 0.14, 0.050, 0.052), (0.0, WHITE_KEY_LEN_M + 0.027, 0.010), case_mat, bevel_w=0.003)
+    add_box("KeyslipFront", (total_w + 0.14, 0.016, 0.026), (0.0, -0.011, -0.007), case_mat, bevel_w=0.002)
+    add_box("BrassTrimBack", (total_w + 0.02, 0.0025, 0.004), (0.0, WHITE_KEY_LEN_M + 0.004, 0.034), brass_mat)
+    add_box("CheekLeft", (0.062, WHITE_KEY_LEN_M + 0.05, 0.040), (-total_w * 0.5 - 0.033, WHITE_KEY_LEN_M * 0.5 + 0.008, 0.004), case_mat, bevel_w=0.003)
+    add_box("CheekRight", (0.062, WHITE_KEY_LEN_M + 0.05, 0.040), (total_w * 0.5 + 0.033, WHITE_KEY_LEN_M * 0.5 + 0.008, 0.004), case_mat, bevel_w=0.003)
+    add_box("BackFeltStrip", (total_w + 0.006, 0.006, 0.010), (0.0, WHITE_KEY_LEN_M - 0.001, 0.003), felt_mat)
+
+    keys: dict[int, tuple[bpy.types.Object, bpy.types.Material, bool]] = {}
+    white_x: dict[int, float] = {}
+
+    for idx, p in enumerate(white_pitches):
+        kx = x_start + idx * WHITE_KEY_PITCH_M
+        white_x[p] = kx
+        bpy.ops.mesh.primitive_cube_add(size=1.0, location=(kx, WHITE_KEY_LEN_M - WHITE_KEY_LEN_M * 0.5, -0.010))
+        obj = bpy.context.active_object
+        obj.name = f"Key_{p:03d}"
+        obj.scale = (WHITE_KEY_WIDTH_M, WHITE_KEY_LEN_M, 0.020)
+        bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+        bpy.context.scene.cursor.location = Vector((kx, WHITE_KEY_LEN_M, -0.005))
+        bpy.ops.object.origin_set(type="ORIGIN_CURSOR")
+
+        bev = obj.modifiers.new("Bevel", "BEVEL")
+        bev.width = 0.0010
+        bev.segments = 2
+
+        mat = make_key_material(f"MatKey_{p}", is_black=False)
+        obj.data.materials.append(mat)
+        obj.rotation_mode = "XYZ"
+        for c in list(obj.users_collection):
+            c.objects.unlink(obj)
+        col.objects.link(obj)
+        keys[p] = (obj, mat, False)
+
+    for p in range(MIDI_MIN, MIDI_MAX + 1):
+        pc = p % 12
+        if pc in BLACK_PC:
+            kx = white_x[p - 1] + BLACK_OFFSET_RATIO[pc] * WHITE_KEY_PITCH_M
+            mesh = create_tapered_black_key_mesh(f"MeshKey_{p}", BLACK_KEY_WIDTH_M, BLACK_KEY_WIDTH_M * 0.74, BLACK_KEY_LEN_M, 0.016)
+            obj = bpy.data.objects.new(f"Key_{p:03d}", mesh)
+            obj.location = Vector((kx, WHITE_KEY_LEN_M, BLACK_KEY_HEIGHT_M))
+            bev = obj.modifiers.new("Bevel", "BEVEL")
+            bev.width = 0.0010
+            bev.segments = 2
+
+            mat = make_key_material(f"MatKey_{p}", is_black=True)
+            obj.data.materials.append(mat)
+            obj.rotation_mode = "XYZ"
+            col.objects.link(obj)
+            keys[p] = (obj, mat, True)
+
+    bpy.context.scene.cursor.location = (0.0, 0.0, 0.0)
+    return keys
+
+
+def setup_hand_ik_rig() -> dict:
+    """Attach clean IK targets & anatomical finger rotation limits to Human.rig."""
+    rig = bpy.data.objects["Human.rig"]
+    bpy.context.view_layer.objects.active = rig
+    bpy.ops.object.mode_set(mode="EDIT")
+    for side in ("L", "R"):
+        eb = rig.data.edit_bones[f"lowerarm01.{side}"]
+        eb.use_connect = False
+        eb.parent = None
+    bpy.ops.object.mode_set(mode="OBJECT")
+
+    pb = rig.pose.bones
+    targets = {"wrist": {}, "elbow": {}, "tips": {}}
+    bpy.context.view_layer.update()
+
+    for side in ("L", "R"):
+        lo1 = pb[f"lowerarm01.{side}"]
+        lo1_pos = (rig.matrix_world @ lo1.head).copy()
+        elb_empty = bpy.data.objects.new(f"IK_Elbow_{side}", None)
+        elb_empty.location = lo1_pos
+        bpy.context.scene.collection.objects.link(elb_empty)
+        targets["elbow"][side] = (elb_empty, lo1_pos.copy())
+
+        c_elb = lo1.constraints.new("COPY_LOCATION")
+        c_elb.target = elb_empty
+
+        wr_bone = pb[f"wrist.{side}"]
+        wr_pos = (rig.matrix_world @ wr_bone.head).copy()
+        wr_rot = (rig.matrix_world @ wr_bone.matrix).to_quaternion()
+
+        wr_target = bpy.data.objects.new(f"IK_Wrist_{side}", None)
+        wr_target.location = wr_pos
+        wr_target.rotation_mode = "QUATERNION"
+        wr_target.rotation_quaternion = wr_rot
+        bpy.context.scene.collection.objects.link(wr_target)
+        targets["wrist"][side] = (wr_target, wr_pos.copy(), wr_rot.copy())
+
+        lo2 = pb[f"lowerarm02.{side}"]
+        c_arm = lo2.constraints.new("IK")
+        c_arm.target = wr_target
+        c_arm.pole_target = None
+        c_arm.chain_count = 2
+        c_arm.use_tail = True
+
+        c_wr = wr_bone.constraints.new("COPY_ROTATION")
+        c_wr.target = wr_target
+        c_wr.target_space = "WORLD"
+        c_wr.owner_space = "WORLD"
+
+        targets["tips"][side] = {}
+        for fi in range(1, 6):
+            tip_bone = pb[f"finger{fi}-3.{side}"]
+            tip_pos = (rig.matrix_world @ tip_bone.tail).copy()
+            t_empty = bpy.data.objects.new(f"IK_Tip_{side}_{fi}", None)
+            t_empty.location = tip_pos
+            bpy.context.scene.collection.objects.link(t_empty)
+            targets["tips"][side][fi] = t_empty
+
+            # Strict anatomical curl limits so fingers never splay sideways or hyperextend
+            if fi > 1:
+                for seg in (2, 3):
+                    fb = pb[f"finger{fi}-{seg}.{side}"]
+                    fb.lock_ik_y = True
+                    fb.lock_ik_z = True
+                fb1 = pb[f"finger{fi}-1.{side}"]
+                fb1.lock_ik_y = True
+                fb1.use_ik_limit_z = True
+                spread = 14 if fi == 5 else 9
+                fb1.ik_min_z = math.radians(-spread)
+                fb1.ik_max_z = math.radians(spread)
+
+            c_tip = tip_bone.constraints.new("IK")
+            c_tip.target = t_empty
+            c_tip.chain_count = 3
+            c_tip.use_tail = True
+
+    return {"rig": rig, **targets}
+
+
+def animate_scene(plan_path: Path, keys: dict, rig_info: dict) -> None:
+    plan = json.loads(plan_path.read_text())
+    scene = bpy.context.scene
+    scene.render.fps = plan["fps"]
+    scene.frame_start = 0
+    scene.frame_end = plan["n_frames"] - 1
+
+    # Animate all 88 keys (depression angle + Y-gradient glow)
+    for pitch_str, arr in plan["key_press"].items():
+        pitch = int(pitch_str)
+        if pitch not in keys:
+            continue
+        obj, mat, is_black = keys[pitch]
+        val_node = mat.node_tree.nodes["KeyGlowAmount"]
+        em_inp = val_node.outputs[0]
+        max_angle = math.radians(-4.8 if not is_black else -5.2)
+        max_emit = 3.2 if not is_black else 2.8
+
+        n_arr = len(arr)
+        for frame_idx, v in enumerate(arr):
+            prev_z = arr[frame_idx - 1] if frame_idx > 0 else 0.0
+            next_z = arr[frame_idx + 1] if frame_idx + 1 < n_arr else 0.0
+            if v > 0.0 or prev_z > 0.0 or next_z > 0.0 or frame_idx == 0 or frame_idx == n_arr - 1:
+                obj.rotation_euler.x = max_angle * v
+                obj.keyframe_insert(data_path="rotation_euler", index=0, frame=frame_idx)
+                em_inp.default_value = max_emit * v
+                em_inp.keyframe_insert(data_path="default_value", frame=frame_idx)
+
+        for action_owner in (obj.animation_data, mat.node_tree.animation_data):
+            if action_owner and action_owner.action:
+                for fc in action_owner.action.fcurves:
+                    for kp in fc.keyframe_points:
+                        kp.interpolation = "LINEAR"
+
+    # Animate wrists (with natural roll/yaw), elbow anchors, and all 10 fingertip IK targets
+    for side in ("L", "R"):
+        wr_empty, wr_rest, wr_rot_rest = rig_info["wrist"][side]
+        elb_empty, elb_rest = rig_info["elbow"][side]
+        wr_traj = plan["hands"][side]["wrist"]
+        wr_roll = plan["hands"][side].get("wrist_roll", [0.0] * len(wr_traj))
+
+        for frame_idx, (wx, wy, wz) in enumerate(wr_traj):
+            wr_empty.location = (wx, wy, wz)
+            wr_empty.keyframe_insert(data_path="location", frame=frame_idx)
+
+            roll_rad, pitch_rad = wr_roll[frame_idx] if isinstance(wr_roll[frame_idx], (list, tuple)) else (wr_roll[frame_idx], 0.0)
+            q_delta = Euler((pitch_rad, roll_rad, 0.0), "XYZ").to_quaternion()
+            wr_empty.rotation_quaternion = q_delta @ wr_rot_rest
+            wr_empty.keyframe_insert(data_path="rotation_quaternion", frame=frame_idx)
+
+            dx = wx - wr_rest.x
+            dy = wy - wr_rest.y
+            elb_empty.location = (elb_rest.x + dx * 0.85, elb_rest.y + dy * 0.45, elb_rest.z)
+            elb_empty.keyframe_insert(data_path="location", frame=frame_idx)
+
+        for fi in range(1, 6):
+            tip_empty = rig_info["tips"][side][fi]
+            tip_traj = plan["hands"][side]["tips"][str(fi)]
+            for frame_idx, (tx, ty, tz) in enumerate(tip_traj):
+                tip_empty.location = (tx, ty, tz)
+                tip_empty.keyframe_insert(data_path="location", frame=frame_idx)
+
+
+def setup_camera_and_lighting(res_x: int, res_y: int, samples: int, border_only: bool) -> None:
+    scene = bpy.context.scene
+    scene.world = bpy.data.worlds.new("PianoWorld")
+    scene.world.use_nodes = True
+    scene.world.node_tree.nodes["Background"].inputs["Color"].default_value = (0.002, 0.002, 0.004, 1.0)
+
+    # Top-down camera framing all 88 keys across the middle-bottom band
+    bpy.ops.object.camera_add(location=(0.0, 0.14, 1.84), rotation=(0.0, 0.0, 0.0))
+    cam = bpy.context.active_object
+    cam.data.lens = 50.0
+    cam.data.clip_start = 0.05
+    cam.data.clip_end = 10.0
+    scene.camera = cam
+
+    # Clean studio lighting WITHOUT EEVEE shadow-jitter speckles:
+    # 1. Main crisp-soft key light angled from front-above (-Y) to sculpt black gloves, cuffs, and tapered ebony keys
+    bpy.ops.object.light_add(type="AREA", location=(0.0, -0.52, 0.72), rotation=(math.radians(36), 0.0, 0.0))
+    front_key = bpy.context.active_object
+    front_key.data.energy = 14.0
+    front_key.data.color = (1.0, 0.96, 0.94)
+    front_key.data.size = 0.16  # small source avoids EEVEE shadow dithering grain!
+    front_key.data.use_shadow = True
+
+    # 2. Broad soft purple/blue screen glow from +Y (shadowless fill so zero grain on white keys!)
+    bpy.ops.object.light_add(type="AREA", location=(0.0, 0.42, 0.28), rotation=(math.radians(-58), 0.0, 0.0))
+    screen_fill = bpy.context.active_object
+    screen_fill.data.energy = 14.0
+    screen_fill.data.color = (0.48, 0.42, 1.0)
+    screen_fill.data.size = 1.40
+    screen_fill.data.shape = "RECTANGLE"
+    screen_fill.data.size_y = 0.25
+    screen_fill.data.use_shadow = False
+    if hasattr(screen_fill.data, "specular_factor"):
+        screen_fill.data.specular_factor = 0.18  # keep black keys rich ebony instead of grey!
+
+    # 3. Subtle cool side rim fill (shadowless) to separate black gloves from dark piano case
+    for sx in (-0.75, 0.75):
+        bpy.ops.object.light_add(type="AREA", location=(sx, -0.05, 0.45), rotation=(math.radians(-10), math.radians(-50 if sx < 0 else 50), 0.0))
+        rim = bpy.context.active_object
+        rim.data.energy = 6.5
+        rim.data.color = (0.72, 0.74, 1.0)
+        rim.data.size = 0.45
+        rim.data.use_shadow = False
+
+    scene.render.engine = "BLENDER_EEVEE_NEXT"
+    scene.eevee.taa_render_samples = samples
+    scene.eevee.use_raytracing = False
+    if hasattr(scene.eevee, "shadow_ray_count"):
+        scene.eevee.shadow_ray_count = 1
+    if hasattr(scene.eevee, "shadow_step_count"):
+        scene.eevee.shadow_step_count = 6
+
+    # Subtle optical fog glow bloom in Blender compositor for realistic key-light spill
+    scene.use_nodes = True
+    ct = scene.node_tree
+    ct.nodes.clear()
+    rl = ct.nodes.new("CompositorNodeRLayers")
+    glare = ct.nodes.new("CompositorNodeGlare")
+    glare.glare_type = "FOG_GLOW"
+    glare.quality = "MEDIUM"
+    glare.threshold = 2.6
+    glare.size = 7
+    glare.mix = -0.35
+    comp_out = ct.nodes.new("CompositorNodeComposite")
+    ct.links.new(rl.outputs["Image"], glare.inputs["Image"])
+    ct.links.new(glare.outputs["Image"], comp_out.inputs["Image"])
+
+    scene.render.resolution_x = res_x
+    scene.render.resolution_y = res_y
+    scene.render.resolution_percentage = 100
+    scene.render.image_settings.file_format = "PNG"
+    scene.render.image_settings.color_mode = "RGB"
+
+    if border_only:
+        scene.render.use_border = True
+        scene.render.use_crop_to_border = False
+        scene.render.border_min_x = 0.0
+        scene.render.border_max_x = 1.0
+        scene.render.border_min_y = 0.0
+        scene.render.border_max_y = 0.56
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--hand-blend", required=True)
+    parser.add_argument("--plan", required=True)
+    parser.add_argument("--out-blend", default=None)
+    parser.add_argument("--render-dir", default=None)
+    parser.add_argument("--start-frame", type=int, default=0)
+    parser.add_argument("--end-frame", type=int, default=-1)
+    parser.add_argument("--step", type=int, default=1)
+    parser.add_argument("--frames", default=None)
+    parser.add_argument("--res-x", type=int, default=1280)
+    parser.add_argument("--res-y", type=int, default=720)
+    parser.add_argument("--samples", type=int, default=6)
+    args = parser.parse_args(sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else [])
+
+    bpy.ops.wm.open_mainfile(filepath=args.hand_blend)
+    keys = build_88_key_piano()
+    rig_info = setup_hand_ik_rig()
+    animate_scene(Path(args.plan), keys, rig_info)
+    setup_camera_and_lighting(args.res_x, args.res_y, args.samples, border_only=True)
+
+    if args.out_blend:
+        Path(args.out_blend).parent.mkdir(parents=True, exist_ok=True)
+        bpy.ops.wm.save_as_mainfile(filepath=args.out_blend)
+        print(f"Saved animated scene -> {args.out_blend}")
+
+    if args.render_dir:
+        out_dir = Path(args.render_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        scene = bpy.context.scene
+        if args.frames:
+            frame_list = [int(x.strip()) for x in args.frames.split(",") if x.strip()]
+        else:
+            end_f = args.end_frame if args.end_frame >= 0 else scene.frame_end
+            frame_list = list(range(args.start_frame, end_f + 1, args.step))
+        for f in frame_list:
+            scene.frame_set(f)
+            scene.render.filepath = str(out_dir / f"frame_{f:05d}.png")
+            bpy.ops.render.render(write_still=True)
+
+
+if __name__ == "__main__":
+    main()
