@@ -7,3 +7,4 @@ __pycache__/
 *.blend1
 .DS_Store
 build/
+assets/piano_hands_bare.blend

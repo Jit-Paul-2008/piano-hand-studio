@@ -1,30 +1,50 @@
 # Piano Hand Studio
 
-Automated MIDI-to-video pipeline that renders top-down 88-key piano performances with IK-synchronized 3D forearms/hands (CC0 MakeHuman/MPFB2 asset), glowing per-key lighting, falling-note visuals, particle bursts, and physically-modeled stereo piano audio.
+Turns a MIDI file into a top-down piano video: computer-generated hands play the keys in time, glowing purple
+notes fall onto the keyboard, and a grand piano SoundFont plays the audio. Everything is free and open:
+Blender, MakeHuman/MPFB hands (CC0), Salamander Grand Piano (CC-BY 3.0), GitHub Actions for rendering.
 
-## Architecture
+## Making a video (the usual way: on GitHub, nothing heavy runs on your PC)
 
-1. **`scripts/synth_piano.py`** — Synthesizes any `.mid` file into stereo 44.1 kHz WAV audio with multi-partial piano harmonics, string inharmonicity, hammer transients, key panning, and hall reverb.
-2. **`scripts/midi_fingering.py`** — Splits notes into Left/Right hands, solves anatomical 5-finger assignments (`1–5`) for chords and melodies, and plans smooth wrist/elbow/fingertip IK trajectories (`output/performance_plan.json`).
-3. **`scripts/build_hand_asset.py`** — Generates a CC0 rigged forearm+hand `.blend` asset (`assets/piano_hands.blend`) using MPFB2 with a lightweight procedural skin shader.
-4. **`scripts/build_blender_scene.py`** — Builds the beveled 88-key grand piano, attaches arm/finger IK constraints, keyframes key depressions + violet/blue emission, and renders bottom-half frames (`--start-frame` / `--end-frame` supported for parallel sharding).
-5. **`scripts/render_visualizer.py`** — Renders the glowing purple falling-note bars, key-impact flares, smoky particle bursts, and intro/outro title cards, then composites everything with FFmpeg.
-6. **`.github/workflows/render.yml`** — GitHub Actions workflow that shards Blender frame rendering across 16 parallel runners and outputs the final `.mp4` artifact.
+1. Put the MIDI in a new song folder:
+   ```bash
+   python studio.py new moonlight path/to/moonlight.mid --title "Moonlight Sonata, 1st mvt"
+   ```
+   Then edit `songs/moonlight/song.toml`: composer, arrangement, `preset = "preview"` or `"final"`.
+2. Commit and push. The **Studio render** workflow starts by itself, renders in parallel jobs, and publishes the
+   MP4 plus a ready-made description (with the required credits) under **Releases**.
+   You can also start it by hand: **Actions → Studio render → Run workflow**, song = `moonlight`.
+3. Check the `preview` (720p, first 20 s). When it looks right, set `preset = "final"` and push again.
 
-## Local Quickstart
+## Running locally (small tests)
 
 ```bash
-.venv/bin/python scripts/create_demo_midi.py
-.venv/bin/python scripts/synth_piano.py assets/demo_song.mid output/demo_audio.wav
-.venv/bin/python scripts/midi_fingering.py
-env BLENDER_USER_RESOURCES=.tools/blender_user .tools/blender/blender -b --python scripts/build_blender_scene.py -- \
-  --hand-blend assets/piano_hands.blend \
-  --plan output/performance_plan.json \
-  --render-dir output/frames \
-  --res-x 1280 --res-y 720 --samples 4
-.venv/bin/python scripts/render_visualizer.py --res-x 1280 --res-y 720
+python studio.py setup                       # downloads the SoundFont once
+python studio.py plan moonlight --preset preview
+python studio.py audio moonlight --preset preview
+python studio.py render moonlight --preset preview --frames 100-100   # one test frame
+python studio.py all moonlight --preset preview                       # everything (slow on a laptop)
 ```
+Output goes to `build/<song>/<preset>/`.
 
-## Running on GitHub Actions
+## Files
 
-Push this repository (including `assets/piano_hands.blend` and your `.mid` file) to GitHub, open **Actions → Render Piano Video → Run workflow**, and pass your MIDI path, title, resolution (`1920x1080`), and FPS (`30` or `60`).
+| Path | What it is |
+|---|---|
+| `songs/<slug>/` | one folder per song: `song.mid` + `song.toml` |
+| `presets.toml` | resolution, samples, frames per CI job |
+| `channel.toml` | wordmark text shown at the bottom of every video |
+| `studio.py` | the command line above |
+| `studio/` | MIDI reading, hand split, fingering (Viterbi), hand/finger motion (FK on the real rig), audio |
+| `blender/render_scene.py` | builds the scene from a plan and renders a frame range |
+| `.github/workflows/studio.yml` | prepare → hand asset → parallel render → compose → Release |
+| `PLAN.md` | design notes and current status |
+
+Older v1 scripts are still in `scripts/` and `.github/workflows/render.yml`.
+
+## Licences to respect
+
+- Only use compositions that are in the public domain where you publish (composer died long enough ago), and a
+  MIDI you made yourself or that is public domain / CC0 / CC-BY (credit it). Sheet-music sites' MIDIs are often
+  copyrighted arrangements.
+- Credit "Salamander Grand Piano by Alexander Holm (CC-BY 3.0)" in each description (`description.txt` does it).
