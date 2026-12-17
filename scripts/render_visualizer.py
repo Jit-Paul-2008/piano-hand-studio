@@ -73,6 +73,7 @@ def render_and_composite(
     res_x: int = 1280,
     res_y: int = 720,
     lookahead_s: float = 2.4,
+    vfx_dir: Path | None = None,
     preview_frames: list[int] | None = None,
     preview_dir: Path | None = None,
 ) -> None:
@@ -159,6 +160,14 @@ def render_and_composite(
     px_per_sec = hit_y / lookahead_s
     scale_res = res_y / 720.0
 
+    # Feathered vertical mask for Three.js VFX so bloom stops softly just onto the back edge of keys
+    feather_y = np.ones((res_y, 1, 1), dtype=np.float32)
+    cut0 = max(0, hit_y - int(4 * scale_res))
+    cut1 = min(res_y, hit_y + int(22 * scale_res))
+    if cut1 > cut0:
+        feather_y[cut0:cut1, 0, 0] = np.linspace(1.0, 0.0, cut1 - cut0, dtype=np.float32) ** 1.6
+    feather_y[cut1:, 0, 0] = 0.0
+
     frame_iter = preview_frames if preview_frames is not None else range(n_frames)
     for f in frame_iter:
         t = f / fps
@@ -168,85 +177,79 @@ def render_and_composite(
             if base.size != (res_x, res_y):
                 base = base.resize((res_x, res_y), Image.Resampling.LANCZOS)
         else:
-            base = Image.new("RGBA", (res_x, res_y), (2, 2, 4, 255))
+            base = Image.new("RGBA", (res_x, res_y), (0, 0, 0, 255))
 
-        # Top falling-note canvas (clipped above hit_y + small overlap for flare)
-        fx_bars = Image.new("RGBA", (res_x, res_y), (0, 0, 0, 0))
-        d_bars = ImageDraw.Draw(fx_bars)
-
-        # Subtle vertical octave grid lines
-        for ox in octave_xs:
-            d_bars.line([(ox, 0), (ox, hit_y)], fill=(120, 100, 175, 22), width=1)
-
-        # Draw falling note bars
-        flare_boxes = []
-        for n in notes:
-            st, en = n["start"], n["end"]
-            if en < t - 0.05 or st > t + lookahead_s:
-                continue
-            x0, x1, cx, is_black = key_px[n["pitch"]]
-            y_bot = hit_y - (st - t) * px_per_sec
-            y_top_bar = hit_y - (en - t) * px_per_sec
-
-            # Clamp to falling zone [0, hit_y]
-            yb = min(float(hit_y), y_bot)
-            yt = max(-10.0, y_top_bar)
-            if yb <= 0 or yt >= hit_y:
-                continue
-
-            vel_f = 0.65 + 0.35 * (n["velocity"] / 127.0)
-            outer_col = (135, 65, 245, int(220 * vel_f)) if not is_black else (165, 85, 255, int(235 * vel_f))
-            core_col = (225, 195, 255, int(230 * vel_f))
-            rad = max(2, int(4 * scale_res))
-            d_bars.rounded_rectangle([x0, yt, x1, yb], radius=rad, fill=outer_col)
-            if x1 - x0 >= 6:
-                inset = max(1, (x1 - x0) // 4)
-                d_bars.rounded_rectangle([x0 + inset, yt + 2, x1 - inset, max(yt + 3, yb - 2)], radius=max(1, rad - 1), fill=core_col)
-
-            # Check if currently hitting the keyboard
-            if st - 0.02 <= t <= en + 0.04:
-                flare_boxes.append((x0, x1, cx, vel_f))
-
-        # Soft bloom pass on falling bars
-        glow = fx_bars.crop((0, 0, res_x, hit_y + 10)).filter(ImageFilter.GaussianBlur(radius=6.0 * scale_res))
-        glow_full = Image.new("RGBA", (res_x, res_y), (0, 0, 0, 0))
-        glow_full.paste(glow, (0, 0))
-
-        # Impact flares + upward particles
-        fx_flare = Image.new("RGBA", (res_x, res_y), (0, 0, 0, 0))
-        d_flare = ImageDraw.Draw(fx_flare)
-        for x0, x1, cx, vel_f in flare_boxes:
-            fw = max(6, int((x1 - x0) * 1.35))
-            fh = int(14 * scale_res)
-            d_flare.ellipse([cx - fw, hit_y - fh, cx + fw, hit_y + fh], fill=(185, 150, 255, int(190 * vel_f)))
-            d_flare.rectangle([x0 - 1, hit_y - 4, x1 + 1, hit_y + 5], fill=(255, 250, 255, int(240 * vel_f)))
-
-        # Draw smoky spark particles
-        for b in ps.bursts:
-            dt = t - b["t0"]
-            if dt < 0.0 or dt > 1.0:
-                continue
-            _, _, cx, _ = key_px[b["pitch"]]
-            alive = dt < b["life"]
-            if not np.any(alive):
-                continue
-            prog = dt / b["life"][alive]
-            xs = cx + b["jx"][alive] * scale_res + b["vx"][alive] * dt * scale_res
-            ys = hit_y + b["vy"][alive] * dt * scale_res - 18.0 * (dt ** 2) * scale_res
-            alphas = (1.0 - prog) ** 1.6 * 195
-            rads = b["rad"][alive] * scale_res * (0.7 + 0.6 * prog)
-            for px, py, al, rr in zip(xs, ys, alphas, rads):
-                if 0 <= px < res_x and 0 <= py < hit_y + 12:
-                    d_flare.ellipse([px - rr, py - rr, px + rr, py + rr], fill=(215, 180, 255, int(al)))
-
-        fx_flare_blur = fx_flare.filter(ImageFilter.GaussianBlur(radius=3.5 * scale_res))
-
-        # Composite onto Blender frame (add/alpha)
-        comp = Image.alpha_composite(base, glow_full)
-        comp = Image.alpha_composite(comp, fx_bars)
-        comp = Image.alpha_composite(comp, fx_flare_blur)
-        comp = Image.alpha_composite(comp, fx_flare)
-        comp = Image.alpha_composite(comp, wm_layer)
+        vfx_path = (vfx_dir / f"vfx_{f:05d}.png") if vfx_dir is not None else None
+        if vfx_path is not None and vfx_path.exists():
+            vfx_img = Image.open(vfx_path).convert("RGB")
+            if vfx_img.size != (res_x, res_y):
+                vfx_img = vfx_img.resize((res_x, res_y), Image.Resampling.LANCZOS)
+            base_arr = np.asarray(base.convert("RGB"), dtype=np.float32) / 255.0
+            vfx_arr = (np.asarray(vfx_img, dtype=np.float32) / 255.0) * feather_y
+            # Screen blend preserves pure dark room & adds luminous Three.js nebula without clipping highlights
+            blended = 1.0 - (1.0 - base_arr) * (1.0 - vfx_arr)
+            comp = Image.fromarray(np.clip(blended * 255.0, 0, 255).astype(np.uint8), mode="RGB").convert("RGBA")
+            comp = Image.alpha_composite(comp, wm_layer)
+        else:
+            # Fallback PIL renderer if no Three.js VFX directory supplied
+            fx_bars = Image.new("RGBA", (res_x, res_y), (0, 0, 0, 0))
+            d_bars = ImageDraw.Draw(fx_bars)
+            for ox in octave_xs:
+                d_bars.line([(ox, 0), (ox, hit_y)], fill=(120, 100, 175, 22), width=1)
+            flare_boxes = []
+            for n in notes:
+                st, en = n["start"], n["end"]
+                if en < t - 0.05 or st > t + lookahead_s:
+                    continue
+                x0, x1, cx, is_black = key_px[n["pitch"]]
+                y_bot = hit_y - (st - t) * px_per_sec
+                y_top_bar = hit_y - (en - t) * px_per_sec
+                yb = min(float(hit_y), y_bot)
+                yt = max(-10.0, y_top_bar)
+                if yb <= 0 or yt >= hit_y:
+                    continue
+                vel_f = 0.65 + 0.35 * (n["velocity"] / 127.0)
+                outer_col = (135, 65, 245, int(220 * vel_f)) if not is_black else (165, 85, 255, int(235 * vel_f))
+                core_col = (225, 195, 255, int(230 * vel_f))
+                rad = max(2, int(4 * scale_res))
+                d_bars.rounded_rectangle([x0, yt, x1, yb], radius=rad, fill=outer_col)
+                if x1 - x0 >= 6:
+                    inset = max(1, (x1 - x0) // 4)
+                    d_bars.rounded_rectangle([x0 + inset, yt + 2, x1 - inset, max(yt + 3, yb - 2)], radius=max(1, rad - 1), fill=core_col)
+                if st - 0.02 <= t <= en + 0.04:
+                    flare_boxes.append((x0, x1, cx, vel_f))
+            glow = fx_bars.crop((0, 0, res_x, hit_y + 10)).filter(ImageFilter.GaussianBlur(radius=6.0 * scale_res))
+            glow_full = Image.new("RGBA", (res_x, res_y), (0, 0, 0, 0))
+            glow_full.paste(glow, (0, 0))
+            fx_flare = Image.new("RGBA", (res_x, res_y), (0, 0, 0, 0))
+            d_flare = ImageDraw.Draw(fx_flare)
+            for x0, x1, cx, vel_f in flare_boxes:
+                fw = max(6, int((x1 - x0) * 1.35))
+                fh = int(14 * scale_res)
+                d_flare.ellipse([cx - fw, hit_y - fh, cx + fw, hit_y + fh], fill=(185, 150, 255, int(190 * vel_f)))
+                d_flare.rectangle([x0 - 1, hit_y - 4, x1 + 1, hit_y + 5], fill=(255, 250, 255, int(240 * vel_f)))
+            for b in ps.bursts:
+                dt = t - b["t0"]
+                if dt < 0.0 or dt > 1.0:
+                    continue
+                _, _, cx, _ = key_px[b["pitch"]]
+                alive = dt < b["life"]
+                if not np.any(alive):
+                    continue
+                prog = dt / b["life"][alive]
+                xs = cx + b["jx"][alive] * scale_res + b["vx"][alive] * dt * scale_res
+                ys = hit_y + b["vy"][alive] * dt * scale_res - 18.0 * (dt ** 2) * scale_res
+                alphas = (1.0 - prog) ** 1.6 * 195
+                rads = b["rad"][alive] * scale_res * (0.7 + 0.6 * prog)
+                for px, py, al, rr in zip(xs, ys, alphas, rads):
+                    if 0 <= px < res_x and 0 <= py < hit_y + 12:
+                        d_flare.ellipse([px - rr, py - rr, px + rr, py + rr], fill=(215, 180, 255, int(al)))
+            fx_flare_blur = fx_flare.filter(ImageFilter.GaussianBlur(radius=3.5 * scale_res))
+            comp = Image.alpha_composite(base, glow_full)
+            comp = Image.alpha_composite(comp, fx_bars)
+            comp = Image.alpha_composite(comp, fx_flare_blur)
+            comp = Image.alpha_composite(comp, fx_flare)
+            comp = Image.alpha_composite(comp, wm_layer)
 
         # Intro title fade (0.0s -> 2.1s) & outro fade-to-black (28.7s -> 30.45s)
         if t < 2.1:
@@ -282,6 +285,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--plan", default=str(root / "output" / "performance_plan.json"))
     parser.add_argument("--blender-dir", default=str(root / "output" / "frames"))
+    parser.add_argument("--vfx-dir", default=None)
     parser.add_argument("--audio", default=str(root / "output" / "demo_audio.wav"))
     parser.add_argument("--out", default=str(root / "output" / "prototype_30s.mp4"))
     parser.add_argument("--res-x", type=int, default=1280)
@@ -302,6 +306,7 @@ if __name__ == "__main__":
         subtitle=args.subtitle,
         res_x=args.res_x,
         res_y=args.res_y,
+        vfx_dir=Path(args.vfx_dir) if args.vfx_dir else None,
         preview_frames=pframes,
         preview_dir=pdir,
     )

@@ -22,15 +22,19 @@ on:
       res_x:
         description: "Video width"
         required: true
-        default: "1920"
+        default: "1280"
       res_y:
         description: "Video height"
         required: true
-        default: "1080"
+        default: "720"
       samples:
-        description: "EEVEE render samples"
+        description: "Render samples"
         required: true
         default: "6"
+      engine:
+        description: "Blender engine (CYCLES or EEVEE)"
+        required: true
+        default: "CYCLES"
 
 jobs:
   prepare:
@@ -52,7 +56,7 @@ jobs:
         run: |
           mkdir -p output
           if [ -f /usr/share/sounds/sf2/FluidR3_GM.sf2 ]; then
-            fluidsynth -ni -g 1.2 -R 1 -C 0 -F output/audio.wav -r 44100 /usr/share/sounds/sf2/FluidR3_GM.sf2 "${{ inputs.midi_file }}"
+            fluidsynth -ni -g 0.85 -R 1 -C 0 -F output/audio.wav -r 44100 /usr/share/sounds/sf2/FluidR3_GM.sf2 "${{ inputs.midi_file }}"
           else
             python scripts/synth_piano.py "${{ inputs.midi_file }}" output/audio.wav
           fi
@@ -80,7 +84,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        chunk: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        chunk: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
     steps:
       - uses: actions/checkout@v4
       - name: Install headless Blender & GL dependencies
@@ -112,15 +116,15 @@ jobs:
           curl -fsSL -o /tmp/mpfb.zip "https://extensions.blender.org/download/sha256:c075b3e9b94b8e5556a5f03f4653602d02ea306de08126e8f55ed6dee28a2dad/add-on-mpfb-v2.0.18.zip"
           env BLENDER_USER_RESOURCES="$PWD/.tools/blender_user" .tools/blender/blender --command extension install-file -r user_default -e /tmp/mpfb.zip
           env BLENDER_USER_RESOURCES="$PWD/.tools/blender_user" .tools/blender/blender -b --python scripts/build_hand_asset.py
-      - name: Render frame slice ${{ matrix.chunk }} / 16
+      - name: Render frame slice ${{ matrix.chunk }} / 20
         run: |
           mkdir -p .tools/blender_user output/frames
           TOTAL=${{ needs.prepare.outputs.n_frames }}
-          CHUNKS=16
+          CHUNKS=20
           CHUNK=${{ matrix.chunk }}
           START=$(( TOTAL * CHUNK / CHUNKS ))
           END=$(( TOTAL * (CHUNK + 1) / CHUNKS - 1 ))
-          echo "Rendering frames $START .. $END of $TOTAL"
+          echo "Rendering frames $START .. $END of $TOTAL (${{ inputs.engine }}, ${{ inputs.samples }} samples)"
           if [ "$START" -le "$END" ]; then
             xvfb-run -a env BLENDER_USER_RESOURCES="$PWD/.tools/blender_user" .tools/blender/blender -b --python scripts/build_blender_scene.py -- \
               --hand-blend assets/piano_hands.blend \
@@ -130,7 +134,8 @@ jobs:
               --end-frame "$END" \
               --res-x "${{ inputs.res_x }}" \
               --res-y "${{ inputs.res_y }}" \
-              --samples "${{ inputs.samples }}"
+              --samples "${{ inputs.samples }}" \
+              --engine "${{ inputs.engine }}"
           fi
       - uses: actions/upload-artifact@v4
         with:
@@ -145,10 +150,18 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install Python deps & ffmpeg
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install Python, Node/Three.js deps & ffmpeg
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
           pip install -q mido numpy scipy pillow
+          cd threejs_vfx
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install --no-audit --no-fund
+          if [ ! -x /usr/bin/google-chrome ] && [ ! -x /usr/bin/chromium ]; then
+            npx playwright-core install chromium --with-deps
+          fi
       - uses: actions/download-artifact@v4
         with:
           name: prep-data
@@ -158,11 +171,19 @@ jobs:
           pattern: frames-chunk-*
           path: output/frames
           merge-multiple: true
-      - name: Composite falling-note VFX & audio into MP4
+      - name: Render Three.js magical falling-note VFX
+        run: |
+          node threejs_vfx/render_vfx.mjs \
+            --plan output/performance_plan.json \
+            --out-dir output/vfx \
+            --res-x "${{ inputs.res_x }}" \
+            --res-y "${{ inputs.res_y }}"
+      - name: Composite Blender + Three.js VFX & audio into MP4
         run: |
           python scripts/render_visualizer.py \
             --plan output/performance_plan.json \
             --blender-dir output/frames \
+            --vfx-dir output/vfx \
             --audio output/audio.wav \
             --out output/final_video.mp4 \
             --title "${{ inputs.title }}" \

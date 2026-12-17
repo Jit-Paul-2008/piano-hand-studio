@@ -1,6 +1,7 @@
 .tools/
 .venv/
 output/
+threejs_vfx/node_modules/
 __pycache__/
 *.pyc
 *.blend1

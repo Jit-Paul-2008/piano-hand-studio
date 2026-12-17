@@ -26,7 +26,7 @@ from midi_fingering import (
 
 
 def make_key_material(name: str, is_black: bool) -> bpy.types.Material:
-    """Create glossy ivory or tapered-ebony key shader with back-edge Y-gradient press glow."""
+    """Realistic textured ivory or ebony-grain key shader with subtle localized press reflection."""
     mat = bpy.data.materials.new(name)
     mat.use_nodes = True
     nt = mat.node_tree
@@ -34,36 +34,58 @@ def make_key_material(name: str, is_black: bool) -> bpy.types.Material:
 
     out = nt.nodes.new("ShaderNodeOutputMaterial")
     bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+    tex_coord = nt.nodes.new("ShaderNodeTexCoord")
+
+    # Longitudinal wood/ivory grain along key Y axis
+    mapping = nt.nodes.new("ShaderNodeMapping")
+    mapping.inputs["Scale"].default_value = (14.0, 1.4, 8.0)
+
+    noise = nt.nodes.new("ShaderNodeTexNoise")
+    noise.inputs["Scale"].default_value = 28.0
+    noise.inputs["Detail"].default_value = 6.0
+    noise.inputs["Roughness"].default_value = 0.6
+
+    mix_col = nt.nodes.new("ShaderNodeMix")
+    mix_col.data_type = "RGBA"
+
+    map_r = nt.nodes.new("ShaderNodeMapRange")
+    bump = nt.nodes.new("ShaderNodeBump")
+    bump.inputs["Distance"].default_value = 0.0005
 
     if is_black:
-        bsdf.inputs["Base Color"].default_value = (0.006, 0.006, 0.008, 1.0)
-        bsdf.inputs["Roughness"].default_value = 0.26
+        mix_col.inputs["A"].default_value = (0.006, 0.005, 0.005, 1.0)
+        mix_col.inputs["B"].default_value = (0.017, 0.013, 0.011, 1.0)
+        map_r.inputs["To Min"].default_value = 0.24
+        map_r.inputs["To Max"].default_value = 0.36
+        bump.inputs["Strength"].default_value = 0.06
         if "Specular IOR Level" in bsdf.inputs:
-            bsdf.inputs["Specular IOR Level"].default_value = 0.24
+            bsdf.inputs["Specular IOR Level"].default_value = 0.28
         if "Coat Weight" in bsdf.inputs:
-            bsdf.inputs["Coat Weight"].default_value = 0.35
-            bsdf.inputs["Coat Roughness"].default_value = 0.14
-        em_color = (0.50, 0.26, 1.0, 1.0)
+            bsdf.inputs["Coat Weight"].default_value = 0.22
+            bsdf.inputs["Coat Roughness"].default_value = 0.18
+        em_color = (0.48, 0.28, 0.95, 1.0)
     else:
-        bsdf.inputs["Base Color"].default_value = (0.87, 0.85, 0.81, 1.0)
-        bsdf.inputs["Roughness"].default_value = 0.16
+        mix_col.inputs["A"].default_value = (0.76, 0.72, 0.65, 1.0)
+        mix_col.inputs["B"].default_value = (0.85, 0.82, 0.76, 1.0)
+        map_r.inputs["To Min"].default_value = 0.14
+        map_r.inputs["To Max"].default_value = 0.22
+        bump.inputs["Strength"].default_value = 0.025
         if "Specular IOR Level" in bsdf.inputs:
             bsdf.inputs["Specular IOR Level"].default_value = 0.45
         if "Coat Weight" in bsdf.inputs:
-            bsdf.inputs["Coat Weight"].default_value = 0.65
-            bsdf.inputs["Coat Roughness"].default_value = 0.07
-        em_color = (0.45, 0.38, 1.0, 1.0)
+            bsdf.inputs["Coat Weight"].default_value = 0.55
+            bsdf.inputs["Coat Roughness"].default_value = 0.08
+        em_color = (0.55, 0.40, 1.0, 1.0)
 
     bsdf.inputs["Emission Color"].default_value = em_color
 
-    # Drive emission strength via a Value node (animated) * Y-gradient (bright near back of key Y=0.55..1.0)
-    tex_coord = nt.nodes.new("ShaderNodeTexCoord")
+    # Very subtle localized bounce glow ONLY at the back 18% of the key where the magical note hits
     sep_xyz = nt.nodes.new("ShaderNodeSeparateXYZ")
     map_range = nt.nodes.new("ShaderNodeMapRange")
     map_range.clamp = True
-    map_range.inputs["From Min"].default_value = 0.42 if not is_black else 0.30
-    map_range.inputs["From Max"].default_value = 0.96
-    map_range.inputs["To Min"].default_value = 0.05
+    map_range.inputs["From Min"].default_value = 0.78
+    map_range.inputs["From Max"].default_value = 0.99
+    map_range.inputs["To Min"].default_value = 0.0
     map_range.inputs["To Max"].default_value = 1.0
 
     val_node = nt.nodes.new("ShaderNodeValue")
@@ -73,12 +95,93 @@ def make_key_material(name: str, is_black: bool) -> bpy.types.Material:
     mult = nt.nodes.new("ShaderNodeMath")
     mult.operation = "MULTIPLY"
 
+    nt.links.new(tex_coord.outputs["Object"], mapping.inputs["Vector"])
+    nt.links.new(mapping.outputs["Vector"], noise.inputs["Vector"])
+    nt.links.new(noise.outputs["Fac"], mix_col.inputs["Factor"])
+    nt.links.new(mix_col.outputs["Result"], bsdf.inputs["Base Color"])
+    nt.links.new(noise.outputs["Fac"], map_r.inputs["Value"])
+    nt.links.new(map_r.outputs["Result"], bsdf.inputs["Roughness"])
+    nt.links.new(noise.outputs["Fac"], bump.inputs["Height"])
+    nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+
     nt.links.new(tex_coord.outputs["Generated"], sep_xyz.inputs["Vector"])
     nt.links.new(sep_xyz.outputs["Y"], map_range.inputs["Value"])
     nt.links.new(map_range.outputs["Result"], mult.inputs[0])
     nt.links.new(val_node.outputs[0], mult.inputs[1])
     nt.links.new(mult.outputs["Value"], bsdf.inputs["Emission Strength"])
     nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+    return mat
+
+
+def make_wood_lacquer_material(name: str) -> bpy.types.Material:
+    """Rich dark satin-ebony/espresso wood grain piano case under clear lacquer."""
+    mat = bpy.data.materials.new(name)
+    mat.use_nodes = True
+    nt = mat.node_tree
+    nt.nodes.clear()
+
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+    if "Coat Weight" in bsdf.inputs:
+        bsdf.inputs["Coat Weight"].default_value = 0.65
+        bsdf.inputs["Coat Roughness"].default_value = 0.09
+    if "Specular IOR Level" in bsdf.inputs:
+        bsdf.inputs["Specular IOR Level"].default_value = 0.30
+
+    tex_coord = nt.nodes.new("ShaderNodeTexCoord")
+    mapping = nt.nodes.new("ShaderNodeMapping")
+    mapping.inputs["Scale"].default_value = (1.5, 14.0, 4.0)
+
+    wave = nt.nodes.new("ShaderNodeTexWave")
+    wave.wave_type = "BANDS"
+    wave.bands_direction = "Y"
+    wave.inputs["Scale"].default_value = 18.0
+    wave.inputs["Distortion"].default_value = 4.5
+    wave.inputs["Detail"].default_value = 4.0
+
+    mix_col = nt.nodes.new("ShaderNodeMix")
+    mix_col.data_type = "RGBA"
+    mix_col.inputs["A"].default_value = (0.008, 0.005, 0.004, 1.0)
+    mix_col.inputs["B"].default_value = (0.028, 0.015, 0.009, 1.0)
+
+    map_r = nt.nodes.new("ShaderNodeMapRange")
+    map_r.inputs["To Min"].default_value = 0.16
+    map_r.inputs["To Max"].default_value = 0.30
+
+    bump = nt.nodes.new("ShaderNodeBump")
+    bump.inputs["Strength"].default_value = 0.05
+    bump.inputs["Distance"].default_value = 0.0006
+
+    nt.links.new(tex_coord.outputs["Object"], mapping.inputs["Vector"])
+    nt.links.new(mapping.outputs["Vector"], wave.inputs["Vector"])
+    nt.links.new(wave.outputs["Fac"], mix_col.inputs["Factor"])
+    nt.links.new(mix_col.outputs["Result"], bsdf.inputs["Base Color"])
+    nt.links.new(wave.outputs["Fac"], map_r.inputs["Value"])
+    nt.links.new(map_r.outputs["Result"], bsdf.inputs["Roughness"])
+    nt.links.new(wave.outputs["Fac"], bump.inputs["Height"])
+    nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+    nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+    return mat
+
+
+def make_felt_material(name: str) -> bpy.types.Material:
+    """Textured crimson wool damper felt."""
+    mat = bpy.data.materials.new(name)
+    mat.use_nodes = True
+    nt = mat.node_tree
+    bsdf = nt.nodes["Principled BSDF"]
+    bsdf.inputs["Base Color"].default_value = (0.14, 0.006, 0.010, 1.0)
+    bsdf.inputs["Roughness"].default_value = 0.96
+    if "Specular IOR Level" in bsdf.inputs:
+        bsdf.inputs["Specular IOR Level"].default_value = 0.02
+    noise = nt.nodes.new("ShaderNodeTexNoise")
+    noise.inputs["Scale"].default_value = 450.0
+    noise.inputs["Detail"].default_value = 8.0
+    bump = nt.nodes.new("ShaderNodeBump")
+    bump.inputs["Strength"].default_value = 0.25
+    bump.inputs["Distance"].default_value = 0.001
+    nt.links.new(noise.outputs["Fac"], bump.inputs["Height"])
+    nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
     return mat
 
 
@@ -137,11 +240,10 @@ def build_88_key_piano() -> dict[int, tuple[bpy.types.Object, bpy.types.Material
     total_w = len(white_pitches) * WHITE_KEY_PITCH_M
     x_start = -total_w * 0.5 + WHITE_KEY_PITCH_M * 0.5
 
-    case_mat = make_lacquer_material("PianoLacquer", (0.004, 0.004, 0.006), roughness=0.32, coat=0.25)
-    case_mat.node_tree.nodes["Principled BSDF"].inputs["Specular IOR Level"].default_value = 0.18
-    brass_mat = make_lacquer_material("BrassTrim", (0.55, 0.40, 0.16), roughness=0.25, coat=0.2)
+    case_mat = make_wood_lacquer_material("PianoWoodLacquer")
+    brass_mat = make_lacquer_material("BrassTrim", (0.48, 0.34, 0.14), roughness=0.28, coat=0.15)
     brass_mat.node_tree.nodes["Principled BSDF"].inputs["Metallic"].default_value = 0.92
-    felt_mat = make_lacquer_material("CrimsonFelt", (0.20, 0.008, 0.014), roughness=0.92, coat=0.0)
+    felt_mat = make_felt_material("CrimsonFelt")
     backdrop_mat = make_lacquer_material("PureBlackStage", (0.0, 0.0, 0.0), roughness=1.0, coat=0.0)
     backdrop_mat.node_tree.nodes["Principled BSDF"].inputs["Specular IOR Level"].default_value = 0.0
 
@@ -278,16 +380,28 @@ def setup_hand_ik_rig() -> dict:
 
             # Strict anatomical curl limits so fingers never splay sideways or hyperextend
             if fi > 1:
-                for seg in (2, 3):
+                for seg in (1, 2):
                     fb = pb[f"finger{fi}-{seg}.{side}"]
                     fb.lock_ik_y = True
-                    fb.lock_ik_z = True
+                    fb.use_ik_limit_x = True
+                    fb.ik_min_x = math.radians(-12)
+                    fb.ik_max_x = math.radians(68)
+                fb2 = pb[f"finger{fi}-2.{side}"]
+                fb2.lock_ik_z = True
+                fb3 = pb[f"finger{fi}-3.{side}"]
+                fb3.lock_ik_y = True
+                fb3.lock_ik_z = True
+                fb3.use_ik_limit_x = True
+                fb3.ik_min_x = math.radians(-55)
+                fb3.ik_max_x = math.radians(12)
                 fb1 = pb[f"finger{fi}-1.{side}"]
-                fb1.lock_ik_y = True
                 fb1.use_ik_limit_z = True
-                spread = 14 if fi == 5 else 9
+                spread = 6 if fi == 5 else 9
                 fb1.ik_min_z = math.radians(-spread)
                 fb1.ik_max_z = math.radians(spread)
+                fb1.ik_stretch = 0.0
+            else:
+                pb[f"finger1-1.{side}"].ik_stretch = 0.0
 
             c_tip = tip_bone.constraints.new("IK")
             c_tip.target = t_empty
@@ -313,7 +427,7 @@ def animate_scene(plan_path: Path, keys: dict, rig_info: dict) -> None:
         val_node = mat.node_tree.nodes["KeyGlowAmount"]
         em_inp = val_node.outputs[0]
         max_angle = math.radians(-4.8 if not is_black else -5.2)
-        max_emit = 3.2 if not is_black else 2.8
+        max_emit = 0.65 if not is_black else 0.55
 
         n_arr = len(arr)
         for frame_idx, v in enumerate(arr):
@@ -360,11 +474,12 @@ def animate_scene(plan_path: Path, keys: dict, rig_info: dict) -> None:
                 tip_empty.keyframe_insert(data_path="location", frame=frame_idx)
 
 
-def setup_camera_and_lighting(res_x: int, res_y: int, samples: int, border_only: bool) -> None:
+def setup_camera_and_lighting(res_x: int, res_y: int, samples: int, border_only: bool, engine: str = "EEVEE") -> None:
     scene = bpy.context.scene
-    scene.world = bpy.data.worlds.new("PianoWorld")
+    scene.world = bpy.data.worlds.new("PitchBlackRoom")
     scene.world.use_nodes = True
-    scene.world.node_tree.nodes["Background"].inputs["Color"].default_value = (0.002, 0.002, 0.004, 1.0)
+    scene.world.node_tree.nodes["Background"].inputs["Color"].default_value = (0.0, 0.0, 0.0, 1.0)
+    scene.world.node_tree.nodes["Background"].inputs["Strength"].default_value = 0.0
 
     # Top-down camera framing all 88 keys across the middle-bottom band
     bpy.ops.object.camera_add(location=(0.0, 0.14, 1.84), rotation=(0.0, 0.0, 0.0))
@@ -374,58 +489,54 @@ def setup_camera_and_lighting(res_x: int, res_y: int, samples: int, border_only:
     cam.data.clip_end = 10.0
     scene.camera = cam
 
-    # Clean studio lighting WITHOUT EEVEE shadow-jitter speckles:
-    # 1. Main crisp-soft key light angled from front-above (-Y) to sculpt black gloves, cuffs, and tapered ebony keys
-    bpy.ops.object.light_add(type="AREA", location=(0.0, -0.52, 0.72), rotation=(math.radians(36), 0.0, 0.0))
-    front_key = bpy.context.active_object
-    front_key.data.energy = 14.0
-    front_key.data.color = (1.0, 0.96, 0.94)
-    front_key.data.size = 0.16  # small source avoids EEVEE shadow dithering grain!
-    front_key.data.use_shadow = True
+    # Dark-room moody contrast: ONE warm tungsten overhead piano lamp focused ONLY on the piano & hands
+    bpy.ops.object.light_add(type="SPOT", location=(0.0, -0.30, 0.96), rotation=(math.radians(20), 0.0, 0.0))
+    piano_lamp = bpy.context.active_object
+    piano_lamp.data.energy = 85.0
+    piano_lamp.data.color = (1.0, 0.78, 0.54)  # warm 3200K tungsten light
+    piano_lamp.data.spot_size = math.radians(66)
+    piano_lamp.data.spot_blend = 0.68
+    piano_lamp.data.shadow_soft_size = 0.022
+    piano_lamp.data.use_shadow = True
 
-    # 2. Broad soft purple/blue screen glow from +Y (shadowless fill so zero grain on white keys!)
-    bpy.ops.object.light_add(type="AREA", location=(0.0, 0.42, 0.28), rotation=(math.radians(-58), 0.0, 0.0))
-    screen_fill = bpy.context.active_object
-    screen_fill.data.energy = 14.0
-    screen_fill.data.color = (0.48, 0.42, 1.0)
-    screen_fill.data.size = 1.40
-    screen_fill.data.shape = "RECTANGLE"
-    screen_fill.data.size_y = 0.25
-    screen_fill.data.use_shadow = False
-    if hasattr(screen_fill.data, "specular_factor"):
-        screen_fill.data.specular_factor = 0.18  # keep black keys rich ebony instead of grey!
-
-    # 3. Subtle cool side rim fill (shadowless) to separate black gloves from dark piano case
-    for sx in (-0.75, 0.75):
-        bpy.ops.object.light_add(type="AREA", location=(sx, -0.05, 0.45), rotation=(math.radians(-10), math.radians(-50 if sx < 0 else 50), 0.0))
+    # Very faint warm-amber rim grazers so matte black gloves separate cleanly from ebony keys
+    for sx in (-0.65, 0.65):
+        bpy.ops.object.light_add(type="SPOT", location=(sx, 0.25, 0.36), rotation=(math.radians(-42), math.radians(-48 if sx < 0 else 48), 0.0))
         rim = bpy.context.active_object
-        rim.data.energy = 6.5
-        rim.data.color = (0.72, 0.74, 1.0)
-        rim.data.size = 0.45
+        rim.data.energy = 6.0
+        rim.data.color = (1.0, 0.76, 0.52)
+        rim.data.spot_size = math.radians(55)
+        rim.data.spot_blend = 0.85
         rim.data.use_shadow = False
+        if hasattr(rim.data, "diffuse_factor"):
+            rim.data.diffuse_factor = 0.35
 
-    scene.render.engine = "BLENDER_EEVEE_NEXT"
-    scene.eevee.taa_render_samples = samples
-    scene.eevee.use_raytracing = False
-    if hasattr(scene.eevee, "shadow_ray_count"):
-        scene.eevee.shadow_ray_count = 1
-    if hasattr(scene.eevee, "shadow_step_count"):
-        scene.eevee.shadow_step_count = 6
+    if engine.upper() == "CYCLES":
+        scene.render.engine = "CYCLES"
+        scene.cycles.device = "CPU"
+        scene.cycles.samples = samples
+        scene.cycles.use_denoising = True
+        scene.cycles.max_bounces = 2
+        scene.cycles.diffuse_bounces = 1
+        scene.cycles.glossy_bounces = 1
+        scene.cycles.transmission_bounces = 0
+        scene.cycles.volume_bounces = 0
+        scene.cycles.transparent_max_bounces = 2
+    else:
+        scene.render.engine = "BLENDER_EEVEE_NEXT"
+        scene.eevee.taa_render_samples = samples
+        scene.eevee.use_raytracing = False
+        if hasattr(scene.eevee, "shadow_resolution_scale"):
+            scene.eevee.shadow_resolution_scale = 2.0
+        if hasattr(scene.eevee, "shadow_ray_count"):
+            scene.eevee.shadow_ray_count = 1
+        if hasattr(scene.eevee, "shadow_step_count"):
+            scene.eevee.shadow_step_count = 6
 
-    # Subtle optical fog glow bloom in Blender compositor for realistic key-light spill
-    scene.use_nodes = True
-    ct = scene.node_tree
-    ct.nodes.clear()
-    rl = ct.nodes.new("CompositorNodeRLayers")
-    glare = ct.nodes.new("CompositorNodeGlare")
-    glare.glare_type = "FOG_GLOW"
-    glare.quality = "MEDIUM"
-    glare.threshold = 2.6
-    glare.size = 7
-    glare.mix = -0.35
-    comp_out = ct.nodes.new("CompositorNodeComposite")
-    ct.links.new(rl.outputs["Image"], glare.inputs["Image"])
-    ct.links.new(glare.outputs["Image"], comp_out.inputs["Image"])
+    # Filmic contrast curve, NO global bloom so cuffs & keys never look washed-out or glowing
+    scene.view_settings.view_transform = "AgX" if "AgX" in [e.identifier for e in scene.view_settings.bl_rna.properties["view_transform"].enum_items] else "Filmic"
+    scene.view_settings.look = "Medium High Contrast" if "Medium High Contrast" in [e.identifier for e in scene.view_settings.bl_rna.properties["look"].enum_items] else "None"
+    scene.use_nodes = False
 
     scene.render.resolution_x = res_x
     scene.render.resolution_y = res_y
@@ -455,13 +566,14 @@ def main() -> None:
     parser.add_argument("--res-x", type=int, default=1280)
     parser.add_argument("--res-y", type=int, default=720)
     parser.add_argument("--samples", type=int, default=6)
+    parser.add_argument("--engine", default="EEVEE", choices=["EEVEE", "CYCLES"])
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else [])
 
     bpy.ops.wm.open_mainfile(filepath=args.hand_blend)
     keys = build_88_key_piano()
     rig_info = setup_hand_ik_rig()
     animate_scene(Path(args.plan), keys, rig_info)
-    setup_camera_and_lighting(args.res_x, args.res_y, args.samples, border_only=True)
+    setup_camera_and_lighting(args.res_x, args.res_y, args.samples, border_only=True, engine=args.engine)
 
     if args.out_blend:
         Path(args.out_blend).parent.mkdir(parents=True, exist_ok=True)

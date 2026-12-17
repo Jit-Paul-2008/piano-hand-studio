@@ -29,7 +29,7 @@ def set_bone_world_rot(pbone: bpy.types.PoseBone, arm_obj: bpy.types.Object, rot
 
 
 def create_black_glove_material(name: str = "BlackPianistGlove") -> bpy.types.Material:
-    """Soft matte-velvet stitched black pianist glove material."""
+    """Real textured dark lambskin/suede pianist glove with fine leather grain & crease roughness."""
     mat = bpy.data.materials.new(name)
     mat.use_nodes = True
     nt = mat.node_tree
@@ -37,28 +37,60 @@ def create_black_glove_material(name: str = "BlackPianistGlove") -> bpy.types.Ma
 
     out = nt.nodes.new("ShaderNodeOutputMaterial")
     bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
-    bsdf.inputs["Base Color"].default_value = (0.015, 0.015, 0.018, 1.0)
-    bsdf.inputs["Roughness"].default_value = 0.66
     if "Specular IOR Level" in bsdf.inputs:
-        bsdf.inputs["Specular IOR Level"].default_value = 0.22
+        bsdf.inputs["Specular IOR Level"].default_value = 0.34
     if "Sheen Weight" in bsdf.inputs:
-        bsdf.inputs["Sheen Weight"].default_value = 0.35
+        bsdf.inputs["Sheen Weight"].default_value = 0.18
+
+    tex_coord = nt.nodes.new("ShaderNodeTexCoord")
+
+    # Fine leather pebble grain (Voronoi) + macro skin/leather variation (Noise)
+    vor = nt.nodes.new("ShaderNodeTexVoronoi")
+    vor.inputs["Scale"].default_value = 520.0
+    vor.feature = "F1"
 
     noise = nt.nodes.new("ShaderNodeTexNoise")
-    noise.inputs["Scale"].default_value = 320.0
-    noise.inputs["Detail"].default_value = 8.0
-    bump = nt.nodes.new("ShaderNodeBump")
-    bump.inputs["Strength"].default_value = 0.06
-    bump.inputs["Distance"].default_value = 0.001
+    noise.inputs["Scale"].default_value = 45.0
+    noise.inputs["Detail"].default_value = 6.0
 
-    nt.links.new(noise.outputs["Fac"], bump.inputs["Height"])
+    # Mix Base Color subtly between deep charcoal leather and warm dark crease
+    mix_col = nt.nodes.new("ShaderNodeMix")
+    mix_col.data_type = "RGBA"
+    mix_col.inputs["A"].default_value = (0.011, 0.010, 0.011, 1.0)
+    mix_col.inputs["B"].default_value = (0.026, 0.024, 0.025, 1.0)
+
+    # Roughness variation (0.38..0.64) so knuckles catch soft warm leather sheen
+    map_r = nt.nodes.new("ShaderNodeMapRange")
+    map_r.inputs["From Min"].default_value = 0.25
+    map_r.inputs["From Max"].default_value = 0.75
+    map_r.inputs["To Min"].default_value = 0.38
+    map_r.inputs["To Max"].default_value = 0.64
+
+    # Combine Voronoi pebble + Noise into bump
+    mix_bump = nt.nodes.new("ShaderNodeMath")
+    mix_bump.operation = "MULTIPLY_ADD"
+    mix_bump.inputs[1].default_value = 0.65
+
+    bump = nt.nodes.new("ShaderNodeBump")
+    bump.inputs["Strength"].default_value = 0.16
+    bump.inputs["Distance"].default_value = 0.0008
+
+    nt.links.new(tex_coord.outputs["Object"], vor.inputs["Vector"])
+    nt.links.new(tex_coord.outputs["Object"], noise.inputs["Vector"])
+    nt.links.new(noise.outputs["Fac"], mix_col.inputs["Factor"])
+    nt.links.new(mix_col.outputs["Result"], bsdf.inputs["Base Color"])
+    nt.links.new(noise.outputs["Fac"], map_r.inputs["Value"])
+    nt.links.new(map_r.outputs["Result"], bsdf.inputs["Roughness"])
+    nt.links.new(vor.outputs["Distance"], mix_bump.inputs[0])
+    nt.links.new(noise.outputs["Fac"], mix_bump.inputs[2])
+    nt.links.new(mix_bump.outputs["Value"], bump.inputs["Height"])
     nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
     nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
     return mat
 
 
 def create_white_sleeve_material(name: str = "WhiteShirtSleeve") -> bpy.types.Material:
-    """Tailored crisp white cotton-poplin shirt sleeve & cuff material."""
+    """Real textured woven cotton-twill dress shirt sleeve (realistic dim-room albedo, zero neon glow)."""
     mat = bpy.data.materials.new(name)
     mat.use_nodes = True
     nt = mat.node_tree
@@ -66,21 +98,57 @@ def create_white_sleeve_material(name: str = "WhiteShirtSleeve") -> bpy.types.Ma
 
     out = nt.nodes.new("ShaderNodeOutputMaterial")
     bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
-    bsdf.inputs["Base Color"].default_value = (0.76, 0.77, 0.80, 1.0)
-    bsdf.inputs["Roughness"].default_value = 0.72
     if "Sheen Weight" in bsdf.inputs:
-        bsdf.inputs["Sheen Weight"].default_value = 0.35
+        bsdf.inputs["Sheen Weight"].default_value = 0.25
     if "Specular IOR Level" in bsdf.inputs:
-        bsdf.inputs["Specular IOR Level"].default_value = 0.14
+        bsdf.inputs["Specular IOR Level"].default_value = 0.10
 
-    wave = nt.nodes.new("ShaderNodeTexWave")
-    wave.inputs["Scale"].default_value = 180.0
-    wave.inputs["Distortion"].default_value = 1.5
+    tex_coord = nt.nodes.new("ShaderNodeTexCoord")
+
+    # Cross-woven warp + weft cotton twill pattern
+    wave_u = nt.nodes.new("ShaderNodeTexWave")
+    wave_u.wave_type = "BANDS"
+    wave_u.bands_direction = "X"
+    wave_u.inputs["Scale"].default_value = 340.0
+    wave_u.inputs["Distortion"].default_value = 0.6
+
+    wave_v = nt.nodes.new("ShaderNodeTexWave")
+    wave_v.wave_type = "BANDS"
+    wave_v.bands_direction = "Y"
+    wave_v.inputs["Scale"].default_value = 340.0
+    wave_v.inputs["Distortion"].default_value = 0.6
+
+    weave_add = nt.nodes.new("ShaderNodeMath")
+    weave_add.operation = "ADD"
+
+    noise = nt.nodes.new("ShaderNodeTexNoise")
+    noise.inputs["Scale"].default_value = 28.0
+    noise.inputs["Detail"].default_value = 5.0
+
+    # Natural off-white cotton albedo (0.48..0.56) so warm spotlight renders crisp folds without blowing out
+    mix_col = nt.nodes.new("ShaderNodeMix")
+    mix_col.data_type = "RGBA"
+    mix_col.inputs["A"].default_value = (0.48, 0.47, 0.45, 1.0)
+    mix_col.inputs["B"].default_value = (0.58, 0.57, 0.55, 1.0)
+
+    map_r = nt.nodes.new("ShaderNodeMapRange")
+    map_r.inputs["To Min"].default_value = 0.72
+    map_r.inputs["To Max"].default_value = 0.88
+
     bump = nt.nodes.new("ShaderNodeBump")
-    bump.inputs["Strength"].default_value = 0.04
-    bump.inputs["Distance"].default_value = 0.001
+    bump.inputs["Strength"].default_value = 0.09
+    bump.inputs["Distance"].default_value = 0.0008
 
-    nt.links.new(wave.outputs["Fac"], bump.inputs["Height"])
+    nt.links.new(tex_coord.outputs["Object"], wave_u.inputs["Vector"])
+    nt.links.new(tex_coord.outputs["Object"], wave_v.inputs["Vector"])
+    nt.links.new(tex_coord.outputs["Object"], noise.inputs["Vector"])
+    nt.links.new(wave_u.outputs["Fac"], weave_add.inputs[0])
+    nt.links.new(wave_v.outputs["Fac"], weave_add.inputs[1])
+    nt.links.new(noise.outputs["Fac"], mix_col.inputs["Factor"])
+    nt.links.new(mix_col.outputs["Result"], bsdf.inputs["Base Color"])
+    nt.links.new(noise.outputs["Fac"], map_r.inputs["Value"])
+    nt.links.new(map_r.outputs["Result"], bsdf.inputs["Roughness"])
+    nt.links.new(weave_add.outputs["Value"], bump.inputs["Height"])
     nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
     nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
     return mat
@@ -91,8 +159,8 @@ def build_tailored_sleeves_from_arms(basemesh: bpy.types.Object, rig: bpy.types.
     bpy.context.view_layer.update()
     pb = rig.pose.bones
     wr_y = 0.5 * ((rig.matrix_world @ pb["wrist.L"].head).y + (rig.matrix_world @ pb["wrist.R"].head).y)
-    cuff_end_y = wr_y - 0.018
-    cuff_start_y = cuff_end_y - 0.052
+    cuff_end_y = wr_y - 0.028
+    cuff_start_y = cuff_end_y - 0.048
 
     # Duplicate basemesh (which already has forearms+hands) in world space
     sleeve_obj = basemesh.copy()
@@ -123,10 +191,10 @@ def build_tailored_sleeves_from_arms(basemesh: bpy.types.Object, rig: bpy.types.
         wpos = mw_sleeve @ v.co
         wnorm = (mw_sleeve.to_3x3() @ v.normal).normalized()
         if wpos.y >= cuff_start_y:
-            expand = 0.0045
+            expand = 0.0032
         else:
-            fold = 0.0014 * math.sin(wpos.y * 90.0 + wpos.x * 55.0)
-            expand = 0.0080 + fold
+            fold = 0.0012 * math.sin(wpos.y * 90.0 + wpos.x * 55.0)
+            expand = 0.0060 + fold
         v.co = mw_inv @ (wpos + wnorm * expand)
 
     bm_s.to_mesh(sleeve_obj.data)
@@ -222,16 +290,15 @@ def pose_and_isolate_hands(out_blend: Path, preview_png: Path | None = None) -> 
         wr_mat0 = bdata[f"wrist.{side}"].matrix_local.to_3x3()
         set_bone_world_rot(wr, rig, (q_hand @ wr_mat0.to_quaternion()).to_matrix())
 
-        # Deeper natural arched pianist finger posture (cupped hand bridge, thumb tucked softly forward)
+        # Deeper natural arched pianist finger posture so wrist sits near front edge of keys (Y ~ -0.035)
         for f_idx in range(1, 6):
-            curl_angles = [(1, 18), (2, 34), (3, 26)] if f_idx > 1 else [(1, 12), (2, 16), (3, 14)]
+            curl_angles = [(1, 24), (2, 42), (3, 34)] if f_idx > 1 else [(1, 14), (2, 18), (3, 14)]
             for seg_idx, deg in curl_angles:
                 bname = f"finger{f_idx}-{seg_idx}.{side}"
                 bone = pb[bname]
                 cur_rot = (rig.matrix_world @ bone.matrix).to_3x3()
                 if f_idx == 1 and seg_idx == 1:
-                    # Tuck thumb forward alongside index instead of splayed out 45 deg
-                    q_extra = Quaternion(Vector((0.0, 0.0, 1.0)), math.radians(6 * sgn)) @ Quaternion(
+                    q_extra = Quaternion(Vector((0.0, 0.0, 1.0)), math.radians(10 * sgn)) @ Quaternion(
                         Vector((1.0, 0.0, 0.0)), math.radians(-deg)
                     )
                 else:
@@ -240,11 +307,11 @@ def pose_and_isolate_hands(out_blend: Path, preview_png: Path | None = None) -> 
 
     bpy.ops.object.mode_set(mode="OBJECT")
 
-    # Translate rig so average wrist sits in front of keyboard (Y=-0.068, Z=0.086)
+    # Translate rig so average wrist sits right at the front lip of the keyboard (Y=-0.035, Z=0.078)
     wr_l_world = rig.matrix_world @ pb["wrist.L"].head
     wr_r_world = rig.matrix_world @ pb["wrist.R"].head
     mid_wr = (wr_l_world + wr_r_world) * 0.5
-    rig.location += Vector((-mid_wr.x, -0.068 - mid_wr.y, 0.086 - mid_wr.z))
+    rig.location += Vector((-mid_wr.x, -0.035 - mid_wr.y, 0.078 - mid_wr.z))
     bpy.context.view_layer.objects.active = rig
     bpy.ops.object.transform_apply(location=True, rotation=False, scale=False)
 

@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Piano Magical Three.js VFX</title>
+  <style>
+    html, body { margin: 0; padding: 0; background: #000; overflow: hidden; }
+    canvas { display: block; }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/node_modules/three/build/three.module.js",
+        "three/addons/": "/node_modules/three/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+const MIDI_MIN = 21, MIDI_MAX = 108;
+const WHITE_KEY_PITCH_M = 0.0235, WHITE_KEY_WIDTH_M = 0.0222, BLACK_KEY_WIDTH_M = 0.0124;
+const BLACK_PC = new Set([1, 3, 6, 8, 10]);
+const BLACK_OFFSET_RATIO = { 1: 0.56, 3: 0.72, 6: 0.54, 8: 0.65, 10: 0.76 };
+
+function buildKeyBounds(resX, resY) {
+  const camZ = 1.84, camY = 0.14;
+  const worldW = camZ * (36.0 / 50.0);
+  const worldH = worldW * (resY / resX);
+  const yTop = camY + worldH * 0.5;
+  const hitY = resY * (yTop - 0.151) / worldH;
+
+  const whitePitches = [];
+  for (let p = MIDI_MIN; p <= MIDI_MAX; p++) {
+    if (!BLACK_PC.has(p % 12)) whitePitches.push(p);
+  }
+  const totalW = whitePitches.length * WHITE_KEY_PITCH_M;
+  const xStart = -totalW * 0.5 + WHITE_KEY_PITCH_M * 0.5;
+  const whiteX = {};
+  const keys = {};
+
+  whitePitches.forEach((p, idx) => {
+    const kx = xStart + idx * WHITE_KEY_PITCH_M;
+    whiteX[p] = kx;
+    const cx = resX * (0.5 + kx / worldW);
+    const w = resX * (WHITE_KEY_WIDTH_M * 0.92) / worldW;
+    keys[p] = { cx, w, isBlack: false };
+  });
+
+  for (let p = MIDI_MIN; p <= MIDI_MAX; p++) {
+    const pc = p % 12;
+    if (BLACK_PC.has(pc)) {
+      const kx = whiteX[p - 1] + BLACK_OFFSET_RATIO[pc] * WHITE_KEY_PITCH_M;
+      const cx = resX * (0.5 + kx / worldW);
+      const w = resX * (BLACK_KEY_WIDTH_M * 1.10) / worldW;
+      keys[p] = { cx, w, isBlack: true };
+    }
+  }
+  return { keys, hitY };
+}
+
+// Simplex/FBm GLSL noise helper shared by note ribbons & aurora plumes
+const GLSL_NOISE = `
+  vec2 hash22(vec2 p) {
+    p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
+    return -1.0 + 2.0 * fract(sin(p) * 43758.5453123);
+  }
+  float gnoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(
+      mix(dot(hash22(i + vec2(0.0, 0.0)), f - vec2(0.0, 0.0)),
+          dot(hash22(i + vec2(1.0, 0.0)), f - vec2(1.0, 0.0)), u.x),
+      mix(dot(hash22(i + vec2(0.0, 1.0)), f - vec2(0.0, 1.0)),
+          dot(hash22(i + vec2(1.0, 1.0)), f - vec2(1.0, 1.0)), u.x),
+      u.y
+    ) * 0.5 + 0.5;
+  }
+  float fbm(vec2 p) {
+    float v = 0.0;
+    float a = 0.55;
+    mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
+    for (int i = 0; i < 4; i++) {
+      v += a * gnoise(p);
+      p = rot * p * 2.07 + vec2(1.7, 9.2);
+      a *= 0.5;
+    }
+    return v;
+  }
+`;
+
+const RIBBON_VERT = `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+const RIBBON_FRAG = `
+  uniform float uTime;
+  uniform float uSeed;
+  uniform float uVel;
+  uniform float uHitGlow;
+  uniform float uHeightPx;
+  uniform float uIsBlack;
+  ${GLSL_NOISE}
+  varying vec2 vUv;
+
+  void main() {
+    float dx = abs(vUv.x - 0.5) * 2.0;
+    float horizMask = smoothstep(1.0, 0.22, dx);
+    float endSoft = min(smoothstep(0.0, min(0.18, 14.0 / max(20.0, uHeightPx)), vUv.y),
+                        smoothstep(1.0, max(0.75, 1.0 - 20.0 / max(20.0, uHeightPx)), vUv.y));
+
+    // Swirling high-contrast smoky nebula ribbons flowing upward
+    vec2 flowUv = vec2(vUv.x * 3.2 + uSeed * 3.7, vUv.y * (uHeightPx / 70.0) - uTime * 1.6);
+    float n1 = fbm(flowUv);
+    float n2 = fbm(flowUv * 2.3 + vec2(n1 * 1.8, -uTime * 1.1));
+    float wisp = pow(clamp(n1 * 0.55 + n2 * 0.65, 0.0, 1.0), 1.65);
+
+    // Thin bright filament vein weaving down center
+    float veinDist = abs((vUv.x - 0.5) + (n2 - 0.5) * 0.18) * 2.0;
+    float core = smoothstep(0.45, 0.0, veinDist) * (0.45 + 0.55 * n1);
+
+    // Rich cosmic jewel tones (deep royal violet -> amethyst/magenta -> warm amber-pearl at strike)
+    vec3 colEdge  = mix(vec3(0.22, 0.07, 0.55), vec3(0.36, 0.08, 0.72), uIsBlack);
+    vec3 colWisp  = mix(vec3(0.54, 0.22, 0.95), vec3(0.78, 0.28, 0.98), uIsBlack);
+    vec3 colCore  = vec3(0.92, 0.78, 1.00);
+    vec3 colWarm  = vec3(1.00, 0.78, 0.48);
+
+    vec3 col = mix(colEdge, colWisp, wisp);
+    col = mix(col, colCore, core * 0.72);
+
+    float botProx = smoothstep(0.28, 0.0, vUv.y);
+    col = mix(col, colWarm, botProx * uHitGlow * 0.55);
+
+    float intensity = (0.35 + 0.75 * wisp + 0.45 * core) * (0.70 + 0.35 * uVel) * (1.0 + 0.35 * botProx * uHitGlow);
+    float alpha = horizMask * endSoft * clamp(intensity, 0.0, 1.0);
+    gl_FragColor = vec4(col * intensity * alpha, alpha);
+  }
+`;
+
+const FLARE_FRAG = `
+  uniform float uTime;
+  uniform float uStrength;
+  ${GLSL_NOISE}
+  varying vec2 vUv;
+  void main() {
+    // Smooth quad boundary mask so zero rectangular bounding box ever appears
+    float edgeMask = smoothstep(0.0, 0.28, vUv.x) * smoothstep(1.0, 0.72, vUv.x)
+                   * smoothstep(0.0, 0.16, vUv.y) * smoothstep(1.0, 0.48, vUv.y);
+
+    vec2 p = (vUv - vec2(0.5, 0.18)) * vec2(2.6, 3.4);
+    float dist = length(p);
+    float radial = exp(-dist * dist * 4.5);
+    float n = fbm(vec2(vUv.x * 5.0, vUv.y * 3.5 - uTime * 2.6));
+    float plume = smoothstep(0.95, 0.20, abs(vUv.x - 0.5) * 2.0) * smoothstep(0.95, 0.0, vUv.y) * (0.3 + 0.7 * n);
+
+    vec3 cSpark = vec3(1.00, 0.86, 0.64);
+    vec3 cViolet = vec3(0.55, 0.24, 0.98);
+    vec3 col = mix(cViolet, cSpark, radial * 0.82);
+    float alpha = edgeMask * clamp((radial * 0.95 + plume * 0.42) * uStrength, 0.0, 1.0);
+    gl_FragColor = vec4(col * alpha * 1.15, alpha);
+  }
+`;
+
+const PARTICLE_VERT = `
+  attribute float aSize;
+  attribute float aAlpha;
+  attribute float aTemp;
+  varying float vAlpha;
+  varying float vTemp;
+  void main() {
+    vAlpha = aAlpha;
+    vTemp = aTemp;
+    vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+    gl_PointSize = aSize;
+    gl_Position = projectionMatrix * mvPos;
+  }
+`;
+
+const PARTICLE_FRAG = `
+  varying float vAlpha;
+  varying float vTemp;
+  void main() {
+    vec2 uv = gl_PointCoord - 0.5;
+    float r = length(uv) * 2.0;
+    if (r > 1.0) discard;
+    float soft = pow(1.0 - r, 2.2);
+    vec3 gold = vec3(1.0, 0.82, 0.58);
+    vec3 violet = vec3(0.64, 0.38, 1.0);
+    vec3 col = mix(violet, gold, vTemp);
+    gl_FragColor = vec4(col * soft * vAlpha * 1.35, soft * vAlpha);
+  }
+`;
+
+function mulberry32(a) {
+  return function() {
+    let t = a += 0x6D2B79F5;
+    t = Math.imul(t ^ t >>> 15, t | 1);
+    t ^= t + Math.imul(t ^ t >>> 7, t | 61);
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+
+let app = null;
+
+window.initVFX = function(plan, width, height, lookaheadSec = 2.4) {
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, preserveDrawingBuffer: true });
+  renderer.setSize(width, height, false);
+  renderer.setPixelRatio(1);
+  renderer.setClearColor(0x000000, 1);
+  document.body.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  // Orthographic pixel camera: X = [0, width], Y = [height, 0] -> top=0, bottom=-height or Y-up [0..height]
+  const camera = new THREE.OrthographicCamera(0, width, height, 0, -100, 100);
+
+  const { keys, hitY } = buildKeyBounds(width, height);
+  // Convert top-down hitY (0 at top) into Y-up ortho coordinates
+  const hitYUp = height - hitY;
+  const pxPerSec = hitY / lookaheadSec;
+
+  // Faint octave guide lines in deep indigo
+  const lineMat = new THREE.LineBasicMaterial({ color: 0x3b2a66, transparent: true, opacity: 0.16 });
+  for (let p = 24; p <= MIDI_MAX; p += 12) {
+    if (!keys[p]) continue;
+    const x = keys[p].cx - keys[p].w * 0.5;
+    const pts = [new THREE.Vector3(x, hitYUp, -2), new THREE.Vector3(x, height, -2)];
+    const geo = new THREE.BufferGeometry().setFromPoints(pts);
+    scene.add(new THREE.Line(geo, lineMat));
+  }
+
+  // Pre-build pooled ribbon meshes (reused per frame)
+  const unitPlane = new THREE.PlaneGeometry(1, 1);
+  const ribbonPool = [];
+  const flarePool = [];
+  for (let i = 0; i < 64; i++) {
+    const mat = new THREE.ShaderMaterial({
+      vertexShader: RIBBON_VERT,
+      fragmentShader: RIBBON_FRAG,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      uniforms: {
+        uTime: { value: 0 },
+        uSeed: { value: i * 0.37 },
+        uVel: { value: 0.8 },
+        uHitGlow: { value: 0 },
+        uHeightPx: { value: 100 },
+        uIsBlack: { value: 0 },
+      },
+    });
+    const m = new THREE.Mesh(unitPlane, mat);
+    m.visible = false;
+    scene.add(m);
+    ribbonPool.push(m);
+  }
+
+  for (let i = 0; i < 24; i++) {
+    const fmat = new THREE.ShaderMaterial({
+      vertexShader: RIBBON_VERT,
+      fragmentShader: FLARE_FRAG,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      uniforms: {
+        uTime: { value: 0 },
+        uStrength: { value: 1.0 },
+      },
+    });
+    const fm = new THREE.Mesh(unitPlane, fmat);
+    fm.visible = false;
+    scene.add(fm);
+    flarePool.push(fm);
+  }
+
+  // Precompute deterministic curl-noise particle bursts for every note
+  const rng = mulberry32(2026);
+  const bursts = plan.notes.map((n) => {
+    const count = 26 + Math.floor((n.velocity / 127) * 20);
+    const list = [];
+    for (let k = 0; k < count; k++) {
+      list.push({
+        jx: (rng() - 0.5) * keys[n.pitch].w * 1.1,
+        vx: (rng() - 0.5) * 52,
+        vy: 45 + rng() * 135,
+        freq: 2.2 + rng() * 5.0,
+        phase: rng() * Math.PI * 2,
+        amp: 10 + rng() * 26,
+        life: 0.55 + rng() * 1.25,
+        size: (3.2 + rng() * 6.5) * (height / 720),
+      });
+    }
+    return { t0: n.start, pitch: n.pitch, vel: n.velocity / 127, list };
+  });
+
+  const maxPts = 2400;
+  const pPos = new Float32Array(maxPts * 3);
+  const pSize = new Float32Array(maxPts);
+  const pAlpha = new Float32Array(maxPts);
+  const pTemp = new Float32Array(maxPts);
+  const pGeo = new THREE.BufferGeometry();
+  pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
+  pGeo.setAttribute('aSize', new THREE.BufferAttribute(pSize, 1));
+  pGeo.setAttribute('aAlpha', new THREE.BufferAttribute(pAlpha, 1));
+  pGeo.setAttribute('aTemp', new THREE.BufferAttribute(pTemp, 1));
+  const pMat = new THREE.ShaderMaterial({
+    vertexShader: PARTICLE_VERT,
+    fragmentShader: PARTICLE_FRAG,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const ptsMesh = new THREE.Points(pGeo, pMat);
+  scene.add(ptsMesh);
+
+  // Post-processing with crisp selective UnrealBloomPass (keeps internal nebula veins sharp!)
+  const composer = new EffectComposer(renderer);
+  composer.addPass(new RenderPass(scene, camera));
+  const bloom = new UnrealBloomPass(new THREE.Vector2(width, height), 0.32, 0.34, 0.52);
+  composer.addPass(bloom);
+  composer.addPass(new OutputPass());
+
+  app = { renderer, composer, scene, camera, plan, keys, hitY, hitYUp, pxPerSec, lookaheadSec, ribbonPool, flarePool, bursts, pPos, pSize, pAlpha, pTemp, pGeo, maxPts, width, height };
+  return { hitY };
+};
+
+window.renderVFXFrame = function(t) {
+  const { composer, plan, keys, hitYUp, pxPerSec, lookaheadSec, ribbonPool, flarePool, bursts, pPos, pSize, pAlpha, pTemp, pGeo, maxPts, height } = app;
+  const scale = height / 720;
+
+  for (const m of ribbonPool) m.visible = false;
+  for (const f of flarePool) f.visible = false;
+
+  let rIdx = 0, fIdx = 0;
+  for (const n of plan.notes) {
+    if (n.end < t - 0.04 || n.start > t + lookaheadSec) continue;
+    const k = keys[n.pitch];
+    // Top-down distance above hit line -> in Y-up ortho, future notes are ABOVE hitYUp
+    const yBot = hitYUp + (n.start - t) * pxPerSec;
+    const yTop = hitYUp + (n.end - t) * pxPerSec;
+    const clampedBot = Math.max(hitYUp, yBot);
+    const clampedTop = Math.min(height + 16, yTop);
+    const h = clampedTop - clampedBot;
+    if (h <= 1 || clampedBot >= height) continue;
+
+    if (rIdx < ribbonPool.length) {
+      const m = ribbonPool[rIdx++];
+      m.visible = true;
+      m.position.set(k.cx, clampedBot + h * 0.5, 0);
+      m.scale.set(k.w * 1.42, h, 1);
+      const hitting = (n.start - 0.03 <= t && t <= n.end + 0.04) ? 1.0 : 0.0;
+      m.material.uniforms.uTime.value = t;
+      m.material.uniforms.uVel.value = n.velocity / 127;
+      m.material.uniforms.uHitGlow.value = hitting;
+      m.material.uniforms.uHeightPx.value = h;
+      m.material.uniforms.uIsBlack.value = k.isBlack ? 1.0 : 0.0;
+    }
+
+    if (n.start - 0.025 <= t && t <= n.end + 0.05 && fIdx < flarePool.length) {
+      const fm = flarePool[fIdx++];
+      fm.visible = true;
+      const fw = k.w * 3.4;
+      const fh = 115 * scale;
+      fm.position.set(k.cx, hitYUp + fh * 0.34, 1);
+      fm.scale.set(fw, fh, 1);
+      fm.material.uniforms.uTime.value = t;
+      fm.material.uniforms.uStrength.value = 0.72 + 0.45 * (n.velocity / 127);
+    }
+  }
+
+  let pCount = 0;
+  for (const b of bursts) {
+    const dt = t - b.t0;
+    if (dt < 0 || dt > 1.6) continue;
+    const k = keys[b.pitch];
+    for (const pt of b.list) {
+      if (dt > pt.life || pCount >= maxPts) continue;
+      const prog = dt / pt.life;
+      const swirl = Math.sin(dt * pt.freq + pt.phase) * pt.amp * scale * prog;
+      const px = k.cx + pt.jx + pt.vx * dt * scale + swirl;
+      const py = hitYUp + (pt.vy * dt - 12 * dt * dt) * scale;
+      if (py < hitYUp - 10 || py > height) continue;
+      pPos[pCount * 3] = px;
+      pPos[pCount * 3 + 1] = py;
+      pPos[pCount * 3 + 2] = 2;
+      pSize[pCount] = pt.size * (1.0 - 0.4 * prog);
+      pAlpha[pCount] = Math.pow(1.0 - prog, 1.55) * (0.65 + 0.35 * b.vel);
+      pTemp[pCount] = Math.max(0.0, 1.0 - prog * 1.9);
+      pCount++;
+    }
+  }
+  pGeo.setDrawRange(0, pCount);
+  pGeo.attributes.position.needsUpdate = true;
+  pGeo.attributes.aSize.needsUpdate = true;
+  pGeo.attributes.aAlpha.needsUpdate = true;
+  pGeo.attributes.aTemp.needsUpdate = true;
+
+  composer.render();
+  return app.renderer.domElement.toDataURL('image/png');
+};
+</script>
+</body>
+</html>
